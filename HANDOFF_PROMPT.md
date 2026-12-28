@@ -4,7 +4,7 @@ Use the following prompt when handing this repository to another coding agent:
 
 ---
 
-You are taking over maintenance of **WatusiCrack**, a public multiversion runtime tweak for **Watusi 2.0 / WhatsApp 26.49.75** (`net.whatsapp.WhatsApp`).
+You are taking over maintenance of **WatusiCrack**, a public multiversion runtime tweak for **Watusi 1.0 through current releases on WhatsApp** (`net.whatsapp.WhatsApp`).
 
 Repository: `https://github.com/devilAPI/WatusiCrack`
 

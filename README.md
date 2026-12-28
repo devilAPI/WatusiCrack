@@ -2,11 +2,11 @@
 
 [![Build](https://github.com/devilAPI/WatusiCrack/actions/workflows/build.yml/badge.svg)](https://github.com/devilAPI/WatusiCrack/actions/workflows/build.yml)
 
-Source and CI build pipeline for `WatusiCrack.dylib`, a **multiversion** tweak for **Watusi 1.0 through current releases** (including Watusi 2.x) running inside WhatsApp 26.49.75.
+Source and CI build pipeline for `WatusiCrack.dylib`, a **multiversion** tweak for **Watusi 1.0 through current releases** (including Watusi 2.x) running inside WhatsApp.
 
-WatusiCrack is multiversion and supports Watusi 1.0 through current releases. The current build targets Watusi 1.0+ / WhatsApp 26.49.75 and does not gate activation on a specific app or tweak version.
+WatusiCrack is multiversion and supports Watusi 1.0 through current releases. The current build targets Watusi 1.0+ on WhatsApp and does not gate activation on a specific app or tweak version.
 
-- **Target:** Watusi 1.0 through current releases / WhatsApp 26.49.75 (`net.whatsapp.WhatsApp`), arm64
+- **Target:** Watusi 1.0 through current releases / WhatsApp (`net.whatsapp.WhatsApp`), arm64
 - **Minimum iOS:** 15.5
 - **Output:** `WatusiCrack.dylib`, plus rootful and rootless `.deb` packages
 - **Install name:** `@executable_path/WatusiCrack.dylib`
@@ -60,7 +60,7 @@ Build the `.deb` packages on Debian/Ubuntu with:
 
 Use an IPA signing tool that supports dylib injection, such as Feather/ESign on-device or Sideloadly on desktop.
 
-1. Import your Watusi IPA (1.0 or newer) for WhatsApp 26.49.75 into the tool.
+1. Import your Watusi IPA (1.0 or newer) for WhatsApp into the tool.
 2. Choose **Inject Dylib** / **Tweak Injection** and select `WatusiCrack.dylib`. If your tool asks for a tweak package instead, use the matching `.deb`.
 3. Keep `Watusi.dylib` in the IPA; remove any older `WatusiCrack` entry from the injection list.
 4. Sign and install the IPA, then force-quit and relaunch WhatsApp.
@@ -69,7 +69,7 @@ The app bundle is `Payload/WhatsApp.app`, so the injected dylib should end up at
 
 ## Use with LiveContainer
 
-1. Open LiveContainer, tap **+**, and import the Watusi IPA (1.0 or newer) for WhatsApp 26.49.75.
+1. Open LiveContainer, tap **+**, and import the Watusi IPA (1.0 or newer) for WhatsApp.
 2. Open the app's menu and choose the tweak/dylib injection option.
 3. Import `WatusiCrack.dylib`. Delete any older WatusiCrack copies first so only one copy is loaded.
 4. Launch WhatsApp from LiveContainer. Force-quit LiveContainer and reopen it if you added the dylib while the app was running.

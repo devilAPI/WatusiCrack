@@ -41,7 +41,7 @@ Author: devilAPI
 Section: Tweaks
 Priority: optional
 Installed-Size: $SIZE
-Description: WatusiCrack tweak for Watusi 2.0 / WhatsApp 26.49.75
+Description: WatusiCrack tweak for Watusi 1.0+ / WhatsApp
 EOF
   chmod 0644 "$WORK/DEBIAN/control"
 
