@@ -12,6 +12,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build:
     name: Build dylib
@@ -19,9 +23,6 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
-
-      - name: Install ldid
-        run: brew install ldid-procursus
 
       - name: Build WatusiCrack.dylib
         run: ./build.sh build/WatusiCrack.dylib
