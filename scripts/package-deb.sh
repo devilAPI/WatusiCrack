@@ -59,7 +59,8 @@ Description: WatusiCrack tweak for Watusi 1.0+ / WhatsApp
 EOF
   chmod 0644 "$DATA_ROOT/DEBIAN/control"
 
-  PKG="$OUTDIR/com.devilapi.watusicrack_${VERSION}_${ARCH}.deb"
+  OUTDIR_ABS=$(CDPATH='' cd -- "$OUTDIR" && pwd)
+  PKG="$OUTDIR_ABS/com.devilapi.watusicrack_${VERSION}_${ARCH}.deb"
   rm -f "$PKG"
   if command -v dpkg-deb >/dev/null 2>&1; then
     dpkg-deb --build --root-owner-group "$DATA_ROOT" "$PKG" >/dev/null
