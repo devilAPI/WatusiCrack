@@ -220,7 +220,6 @@ typedef struct {
 } WTCHookSpec;
 
 static const WTCHookSpec WTCHookSpecs[] = {
-    { "FNrWYJ66", "postTo:", false, (IMP)WTCReturnNil, NULL },
     { "FNrWYJ66", "validateWithCompletion:", false, (IMP)WTCReturnNil, NULL },
     { "FNrWYJ66", "exchangeWithAccessToken:installKey:retryOnAuth:completion:", false, (IMP)WTCReturnNil, NULL },
     { "VPfTymKxN", "startForProduct:app:salt:version:scheme:integrityTable:maxRows:fitCheck:", true, (IMP)WTCReturnNil, NULL },
