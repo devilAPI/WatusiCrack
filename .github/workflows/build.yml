@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build dylib
+    name: Build and package
     runs-on: macos-15
     steps:
       - name: Check out source
@@ -33,45 +33,21 @@ jobs:
           otool -D build/WatusiCrack.dylib
           otool -L build/WatusiCrack.dylib
 
-      - name: Upload dylib
-        uses: actions/upload-artifact@v4
-        with:
-          name: WatusiCrack-dylib
-          path: build/WatusiCrack.dylib
-          if-no-files-found: error
-
-  package:
-    name: Package debs
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Download dylib
-        uses: actions/download-artifact@v4
-        with:
-          name: WatusiCrack-dylib
-          path: build
-
-      - name: Determine version
-        id: version
-        run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
-            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=1.0.0~git${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build .deb packages
+      - name: Package debs and checksums
         run: |
           chmod +x build.sh scripts/package-deb.sh
-          ./scripts/package-deb.sh build/WatusiCrack.dylib dist "${{ steps.version.outputs.value }}"
-
-      - name: Generate checksums
-        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="1.0.0~git${GITHUB_SHA::7}"
+          fi
+          ./scripts/package-deb.sh build/WatusiCrack.dylib dist "$VERSION"
           cd dist
-          sha256sum *.deb *.dylib > SHA256SUMS
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum *.deb *.dylib > SHA256SUMS
+          else
+            shasum -a 256 *.deb *.dylib > SHA256SUMS
+          fi
 
       - name: Upload packaged artifacts
         uses: actions/upload-artifact@v4
