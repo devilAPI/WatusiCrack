@@ -14,6 +14,8 @@
 
 static IMP WTCOriginalSnapshot = NULL;
 static IMP WTCOriginalLicenceStateChanged = NULL;
+static IMP WTCOriginalAdManagerSetInitialized = NULL;
+static IMP WTCOriginalAdManagerSetDelegate = NULL;
 static dispatch_source_t WTCStateTimer = NULL;
 static id WTCActivationObserver = nil;
 static bool WTCHooksInstalled = false;
@@ -155,6 +157,34 @@ static BOOL WTCReturnNo(id self, SEL command) {
     return NO;
 }
 
+static id WTCReturnNil(id self, SEL command) {
+    (void)self;
+    (void)command;
+    return nil;
+}
+
+static id WTCAdManagerInitWithDelegate(id self, SEL command, id delegate, id packageId) {
+    (void)command;
+    (void)delegate;
+    (void)packageId;
+    ((void (*)(id, SEL))objc_msgSend)(self, sel_registerName("release"));
+    return nil;
+}
+
+static void WTCAdManagerSetInitialized(id self, SEL command, BOOL initialized) {
+    (void)initialized;
+    if (WTCOriginalAdManagerSetInitialized != NULL) {
+        ((void (*)(id, SEL, BOOL))WTCOriginalAdManagerSetInitialized)(self, command, NO);
+    }
+}
+
+static void WTCAdManagerSetDelegate(id self, SEL command, id delegate) {
+    (void)delegate;
+    if (WTCOriginalAdManagerSetDelegate != NULL) {
+        ((void (*)(id, SEL, id))WTCOriginalAdManagerSetDelegate)(self, command, nil);
+    }
+}
+
 static void WTCNoOp(id self, SEL command) {
     (void)self;
     (void)command;
@@ -190,6 +220,11 @@ typedef struct {
 } WTCHookSpec;
 
 static const WTCHookSpec WTCHookSpecs[] = {
+    { "FRAManager", "delegate", false, (IMP)WTCReturnNil, NULL },
+    { "FRAManager", "initialized", false, (IMP)WTCReturnNo, NULL },
+    { "FRAManager", "initWithDelegate:packageId:", false, (IMP)WTCAdManagerInitWithDelegate, NULL },
+    { "FRAManager", "setInitialized:", false, (IMP)WTCAdManagerSetInitialized, &WTCOriginalAdManagerSetInitialized },
+    { "FRAManager", "setDelegate:", false, (IMP)WTCAdManagerSetDelegate, &WTCOriginalAdManagerSetDelegate },
     { "WSThemesUI", "isLicensed", true, (IMP)WTCReturnYes, NULL },
     { "WSThemesUI", "requireLicenseFromController:", true, (IMP)WTCReturnYes, NULL },
     { "WSThemesUI", "requireLicenseFromController:messageKey:", true, (IMP)WTCReturnYes, NULL },

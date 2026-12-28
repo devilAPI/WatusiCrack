@@ -11,7 +11,7 @@ WatusiCrack is multiversion and supports Watusi 1.0 through current releases. Th
 - **Output:** `WatusiCrack.dylib`, plus rootful and rootless `.deb` packages
 - **Install name:** `@executable_path/WatusiCrack.dylib`
 
-At load, the tweak always attempts activation and attaches runtime hooks for whichever Watusi classes and methods are present. There is no version, dylib identity, or method signature check; missing hooks are skipped and retried. No fixed offsets or code-byte checks are tied to a single build, so compatible Watusi releases remain supported.
+At load, the tweak always attempts activation and attaches runtime hooks for whichever Watusi classes and methods are present. It also removes the Watusi advertisement banner by disabling its `FRAManager`. There is no version, dylib identity, or method signature check; missing hooks are skipped and retried. No fixed offsets or code-byte checks are tied to a single build, so compatible Watusi releases remain supported.
 
 ## Download
 
