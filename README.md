@@ -1,0 +1,84 @@
+# WatusiCrack
+
+[![Build](https://github.com/devilAPI/WatusiCrack/actions/workflows/build.yml/badge.svg)](https://github.com/devilAPI/WatusiCrack/actions/workflows/build.yml)
+
+Source and CI build pipeline for `WatusiCrack.dylib`, a **multiversion** tweak for **Watusi 2.0** running inside WhatsApp 26.49.75.
+
+WatusiCrack is multiversion. The current build validates and targets Watusi 2.0 / WhatsApp 26.49.75.
+
+- **Target:** Watusi 2.0 / WhatsApp 26.49.75 (`net.whatsapp.WhatsApp`), arm64
+- **Minimum iOS:** 15.5
+- **Output:** `WatusiCrack.dylib`, plus rootful and rootless `.deb` packages
+- **Install name:** `@executable_path/WatusiCrack.dylib`
+
+At load, the tweak validates the loaded Watusi image by its dylib identity and required Objective-C classes and method signatures, then attaches runtime hooks. Unsupported builds are left untouched. No fixed offsets or code-byte checks are tied to a single build, so compatible Watusi 2.x releases remain supported.
+
+## Download
+
+Get prebuilt artifacts from [Releases](https://github.com/devilAPI/WatusiCrack/releases), or open the latest successful GitHub Actions run and download its `WatusiCrack-<sha>` artifact.
+
+Each release contains:
+
+- `WatusiCrack.dylib`
+- `com.devilapi.watusicrack_<version>_iphoneos-arm.deb` (rootful)
+- `com.devilapi.watusicrack_<version>_iphoneos-arm64.deb` (rootless, `/var/jb`)
+- `SHA256SUMS`
+
+## Build locally
+
+Build requirements:
+
+- macOS with Xcode, or Linux with `clang`, `ld64.lld`, and an iPhoneOS SDK
+- `ldid` (Procursus build recommended; or `codesign` on macOS)
+
+```sh
+./build.sh
+# output: build/WatusiCrack.dylib
+```
+
+On Linux, point `IOS_SDK` at an iPhoneOS SDK and optionally set `LDID`:
+
+```sh
+IOS_SDK=/path/to/iPhoneOS.sdk LDID=/path/to/ldid ./build.sh
+```
+
+Build the `.deb` packages on Debian/Ubuntu with:
+
+```sh
+./scripts/package-deb.sh build/WatusiCrack.dylib dist 1.0.0
+```
+
+## CI
+
+`.github/workflows/build.yml`:
+
+- builds and ad-hoc signs the dylib on every push and pull request
+- packages rootful and rootless `.deb` files and uploads the artifacts
+- when a `v*` tag is pushed, creates a GitHub Release with the dylib, `.deb` files, and `SHA256SUMS`
+
+## Inject into an IPA
+
+Use an IPA signing tool that supports dylib injection, such as Feather/ESign on-device or Sideloadly on desktop.
+
+1. Import your Watusi 2.0 IPA for WhatsApp 26.49.75 into the tool.
+2. Choose **Inject Dylib** / **Tweak Injection** and select `WatusiCrack.dylib`. If your tool asks for a tweak package instead, use the matching `.deb`.
+3. Keep `Watusi.dylib` in the IPA; remove any older `WatusiCrack` entry from the injection list.
+4. Sign and install the IPA, then force-quit and relaunch WhatsApp.
+
+The app bundle is `Payload/WhatsApp.app`, so the injected dylib should end up at `Payload/WhatsApp.app/WatusiCrack.dylib`. Keep the filename `WatusiCrack.dylib` because the binary's install name is `@executable_path/WatusiCrack.dylib`.
+
+## Use with LiveContainer
+
+1. Open LiveContainer, tap **+**, and import the Watusi 2.0 IPA for WhatsApp 26.49.75.
+2. Open the app's menu and choose the tweak/dylib injection option.
+3. Import `WatusiCrack.dylib`. Delete any older WatusiCrack copies first so only one copy is loaded.
+4. Launch WhatsApp from LiveContainer. Force-quit LiveContainer and reopen it if you added the dylib while the app was running.
+
+## Install a `.deb` (jailbroken devices)
+
+Install the package with Sileo, Zebra, Filza, or `dpkg`, then relaunch WhatsApp:
+
+- Rootful: `com.devilapi.watusicrack_<version>_iphoneos-arm.deb`
+- Rootless: `com.devilapi.watusicrack_<version>_iphoneos-arm64.deb`
+
+The package places `WatusiCrack.dylib` and its filter plist in `Library/MobileSubstrate/DynamicLibraries` (under `/var/jb` for rootless).

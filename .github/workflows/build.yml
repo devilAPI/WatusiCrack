@@ -1,0 +1,91 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build dylib
+    runs-on: macos-15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install ldid
+        run: brew install ldid-procursus
+
+      - name: Build WatusiCrack.dylib
+        run: ./build.sh build/WatusiCrack.dylib
+
+      - name: Inspect artifact
+        run: |
+          file build/WatusiCrack.dylib
+          otool -D build/WatusiCrack.dylib
+          otool -L build/WatusiCrack.dylib
+
+      - name: Upload dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: WatusiCrack-dylib
+          path: build/WatusiCrack.dylib
+          if-no-files-found: error
+
+  package:
+    name: Package debs
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download dylib
+        uses: actions/download-artifact@v4
+        with:
+          name: WatusiCrack-dylib
+          path: build
+
+      - name: Determine version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=1.0.0~git${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build .deb packages
+        run: |
+          chmod +x build.sh scripts/package-deb.sh
+          ./scripts/package-deb.sh build/WatusiCrack.dylib dist "${{ steps.version.outputs.value }}"
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum *.deb *.dylib > SHA256SUMS
+
+      - name: Upload packaged artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: WatusiCrack-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "WatusiCrack $GITHUB_REF_NAME" --generate-notes
+          fi
