@@ -11,11 +11,6 @@
 #import <stdint.h>
 #import <stdbool.h>
 #import <stddef.h>
-#import <stdlib.h>
-#import <unistd.h>
-#import <libkern/OSCacheControl.h>
-
-#import "WTCSentinelPatches.h"
 
 static IMP WTCOriginalSnapshot = NULL;
 static IMP WTCOriginalLicenceStateChanged = NULL;
@@ -26,179 +21,8 @@ static id WTCActivationObserver = nil;
 static bool WTCHooksInstalled = false;
 static bool WTCRetryPending = false;
 static bool WTCLoggedFailure = false;
-static bool WTCSentinelPatchesApplied = false;
-static void *WTCWatusiHeader = NULL;
-static bool WTCSentinelRetryPending = false;
 
 static void WTCTryInstallHooks(unsigned attempt);
-static void WTCTryApplySentinelPatches(unsigned attempt);
-
-typedef void (*WTCMSHookMemoryFn)(void *target, const void *data, size_t size);
-
-static WTCMSHookMemoryFn WTCResolveHookMemory(void) {
-    void *symbol = dlsym(RTLD_DEFAULT, "MSHookMemory");
-    if (symbol != NULL) {
-        return (WTCMSHookMemoryFn)symbol;
-    }
-
-    static const char *const paths[] = {
-        "/usr/lib/libsubstrate.dylib",
-        "/var/jb/usr/lib/libsubstrate.dylib",
-        "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
-        "/var/jb/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
-    };
-    for (size_t index = 0; index < sizeof(paths) / sizeof(paths[0]); index++) {
-        void *handle = dlopen(paths[index], RTLD_NOW | RTLD_GLOBAL);
-        if (handle != NULL) {
-            symbol = dlsym(handle, "MSHookMemory");
-            if (symbol != NULL) {
-                return (WTCMSHookMemoryFn)symbol;
-            }
-        }
-    }
-    return NULL;
-}
-
-static bool WTCImageIsWatusi(const struct mach_header *header) {
-    if (header == NULL || header->magic != MH_MAGIC_64 || header->cputype != CPU_TYPE_ARM64) {
-        return false;
-    }
-    const struct mach_header_64 *header64 = (const struct mach_header_64 *)header;
-    uint32_t count = header64->ncmds;
-    if (count == 0 || count > 0x4000 || header64->sizeofcmds < 8 || header64->sizeofcmds > 0x1000000) {
-        return false;
-    }
-    const uint8_t *cursor = (const uint8_t *)(header64 + 1);
-    const uint8_t *end = cursor + header64->sizeofcmds;
-    while (count-- > 0) {
-        if ((size_t)(end - cursor) < sizeof(struct load_command)) {
-            return false;
-        }
-        const struct load_command *command = (const struct load_command *)cursor;
-        uint32_t commandSize = command->cmdsize;
-        if (commandSize < sizeof(struct load_command) || (size_t)(end - cursor) < commandSize) {
-            return false;
-        }
-        if (command->cmd == LC_ID_DYLIB && commandSize >= sizeof(struct dylib_command)) {
-            const struct dylib_command *dylib = (const struct dylib_command *)command;
-            uint32_t nameOffset = dylib->dylib.name.offset;
-            if (nameOffset < commandSize) {
-                const char *name = (const char *)command + nameOffset;
-                size_t maxLength = (size_t)(commandSize - nameOffset);
-                if (memchr(name, '\0', maxLength) != NULL) {
-                    const char *base = strrchr(name, '/');
-                    base = base != NULL ? base + 1 : name;
-                    return strcmp(base, "Watusi.dylib") == 0;
-                }
-            }
-        }
-        cursor += commandSize;
-    }
-    return false;
-}
-
-static bool WTCApplySentinelPatches(void *image, WTCMSHookMemoryFn hookMemory) {
-    if (image == NULL || hookMemory == NULL) {
-        return false;
-    }
-    uint8_t *base = (uint8_t *)image;
-    uint32_t variant = 0;
-    memcpy(&variant, base + 0x4525c0, sizeof(variant));
-
-    const uint32_t (*table)[2] = NULL;
-    size_t count = 0;
-    if (variant == 0xf9453908u) {
-        table = WTCSentinelPatchesJB;
-        count = sizeof(WTCSentinelPatchesJB) / sizeof(WTCSentinelPatchesJB[0]);
-    } else if (variant == 0xf942d508u) {
-        table = WTCSentinelPatchesSideload;
-        count = sizeof(WTCSentinelPatchesSideload) / sizeof(WTCSentinelPatchesSideload[0]);
-    } else {
-        NSLog(@"[WatusiCrack] Unknown Watusi 2.0 build; sentinel patches skipped");
-        return false;
-    }
-
-    // Validate the whole build first so we never partially patch a different binary.
-    for (size_t index = 0; index < count; index++) {
-        uint32_t current = 0;
-        memcpy(&current, base + table[index][0], sizeof(current));
-        if (current != table[index][1]) {
-            NSLog(@"[WatusiCrack] Watusi 2.0 build mismatch at 0x%x; sentinel patches skipped",
-                  table[index][0]);
-            return false;
-        }
-    }
-
-    size_t pageSize = (size_t)getpagesize();
-    if (pageSize == 0) {
-        return false;
-    }
-
-    const uint32_t replacement = 0xeb1f03ffu; // cmp xzr, xzr
-    size_t patched = 0;
-    size_t index = 0;
-    while (index < count) {
-        uintptr_t pageStart = (uintptr_t)(base + table[index][0]) & ~(uintptr_t)(pageSize - 1);
-        size_t pageIndex = index;
-        while (pageIndex < count &&
-               ((uintptr_t)(base + table[pageIndex][0]) & ~(uintptr_t)(pageSize - 1)) == pageStart) {
-            pageIndex++;
-        }
-
-        uint8_t *pageCopy = (uint8_t *)malloc(pageSize);
-        if (pageCopy == NULL) {
-            break;
-        }
-        memcpy(pageCopy, (const void *)pageStart, pageSize);
-        for (size_t patchIndex = index; patchIndex < pageIndex; patchIndex++) {
-            size_t pageOffset = (size_t)((base + table[patchIndex][0]) - (uint8_t *)pageStart);
-            memcpy(pageCopy + pageOffset, &replacement, sizeof(replacement));
-            patched++;
-        }
-        hookMemory((void *)pageStart, pageCopy, pageSize);
-        sys_icache_invalidate((void *)pageStart, pageSize);
-        free(pageCopy);
-        index = pageIndex;
-    }
-
-    if (patched == count) {
-        WTCSentinelPatchesApplied = true;
-        NSLog(@"[WatusiCrack] Bypassed %zu/%zu Watusi 2.0 sentinel checks", patched, count);
-        return true;
-    }
-
-    NSLog(@"[WatusiCrack] Sentinel patching incomplete (%zu/%zu)", patched, count);
-    return false;
-}
-
-static void WTCScheduleSentinelRetry(unsigned attempt) {
-    if (WTCSentinelPatchesApplied || WTCSentinelRetryPending) {
-        return;
-    }
-    WTCSentinelRetryPending = true;
-    dispatch_after(dispatch_time(0, 250000000), dispatch_get_main_queue(), ^{
-        WTCSentinelRetryPending = false;
-        WTCTryApplySentinelPatches(attempt);
-    });
-}
-
-static void WTCTryApplySentinelPatches(unsigned attempt) {
-    if (WTCSentinelPatchesApplied || WTCWatusiHeader == NULL) {
-        return;
-    }
-    WTCMSHookMemoryFn hookMemory = WTCResolveHookMemory();
-    if (hookMemory == NULL) {
-        if (attempt < 40) {
-            WTCScheduleSentinelRetry(attempt + 1);
-        } else if (!WTCLoggedFailure) {
-            WTCLoggedFailure = true;
-            NSLog(@"[WatusiCrack] MSHookMemory unavailable; sentinel patches skipped");
-        }
-        return;
-    }
-    WTCApplySentinelPatches(WTCWatusiHeader, hookMemory);
-    // The table only targets exact known Watusi 2.0 builds; do not retry mismatches forever.
-}
 
 static bool WTCIsBooleanEncoding(const char *encoding) {
     return encoding != NULL &&
@@ -398,10 +222,8 @@ typedef struct {
 static const WTCHookSpec WTCHookSpecs[] = {
     { "FNrWYJ66", "validateWithCompletion:", false, (IMP)WTCReturnNil, NULL },
     { "FNrWYJ66", "exchangeWithAccessToken:installKey:retryOnAuth:completion:", false, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "startForProduct:app:salt:version:scheme:integrityTable:maxRows:fitCheck:", true, (IMP)WTCReturnNil, NULL },
     { "VPfTymKxN", "validateNow", true, (IMP)WTCReturnNil, NULL },
     { "VPfTymKxN", "onForeground", true, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "startWithConfig:", false, (IMP)WTCReturnNil, NULL },
     { "VPfTymKxN", "observeAppActivation", false, (IMP)WTCReturnNil, NULL },
     { "VPfTymKxN", "observeProtectedDataAvailable", false, (IMP)WTCReturnNil, NULL },
     { "VPfTymKxN", "scheduleWarningTimer", false, (IMP)WTCReturnNil, NULL },
@@ -438,6 +260,10 @@ static const WTCHookSpec WTCHookSpecs[] = {
     { "WSFontsHost", "fontsPresentLicensePromptForError:fromController:", false, (IMP)WTCNoOp, NULL },
     { "WSFontsHost", "fontsPresentLicensePromptFromController:", false, (IMP)WTCNoOp, NULL },
     { "WSSettingsSectionHelper", "showPurchaseAlertFromController:", true, (IMP)WTCNoOp, NULL },
+    { "FRSafeMode", "isActive", true, (IMP)WTCReturnNo, NULL },
+    { "FRSafeMode", "safeModeBarButtonItem", true, (IMP)WTCReturnNil, NULL },
+    { "FRSafeMode", "onApplicationDidFinishLaunching", true, (IMP)WTCNoOp, NULL },
+    { "FRSettingsViewController", "presentPurchaseFlow", false, (IMP)WTCNoOp, NULL },
 };
 
 static bool WTCResolveHookSpec(const WTCHookSpec *spec, Class *outClass, Method *outMethod) {
@@ -528,24 +354,15 @@ static void WTCTryInstallHooks(unsigned attempt) {
 }
 
 static void WTCImageAdded(const struct mach_header *header, intptr_t slide) {
+    (void)header;
     (void)slide;
-    if (WTCImageIsWatusi(header)) {
-        WTCWatusiHeader = (void *)header;
-        WTCMSHookMemoryFn hookMemory = WTCResolveHookMemory();
-        if (hookMemory != NULL) {
-            WTCApplySentinelPatches(WTCWatusiHeader, hookMemory);
-        } else {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                WTCTryApplySentinelPatches(0);
-            });
-        }
-    }
     dispatch_async(dispatch_get_main_queue(), ^{
         WTCTryInstallHooks(0);
     });
 }
 
 __attribute__((constructor)) static void WTCInitializeCrack(void) {
+    WTCTryInstallHooks(0);
     _dyld_register_func_for_add_image(WTCImageAdded);
 
     dispatch_queue_t queue = dispatch_queue_create("com.devilapi.watusicrack.state", DISPATCH_QUEUE_SERIAL);
