@@ -22,13 +22,13 @@ Repository: `https://github.com/devilAPI/WatusiCrack`
 - Local arm64 Mach-O build, install name, minimum iOS version, and SHA-256 ad-hoc code signature.
 - Rootful and rootless package contents and metadata.
 - Published release asset checksums.
-- Runtime client validation checks the loaded `Watusi.dylib` image identity, required classes, exact Objective-C method type encodings, and IMP ownership before installing hooks. Unsupported images are left untouched.
+- Runtime activation always attempts to install hooks for whichever Watusi classes and methods are present, without app/tweak version, dylib identity, method signature, or IMP ownership checks.
 
 ## Remaining work
 
 - Device runtime testing in a sideloaded IPA and in LiveContainer has not been done in this environment.
 - Verify the full Watusi settings UI, license locks, themes, fonts, flags sync, and purchase prompts on a real device.
-- If Watusi 2.x changes any required classes or method signatures, update the hook specifications in `WatusiCrack.m` while preserving the multiversion validation approach and avoiding fixed offsets or code-byte checks.
+- If Watusi changes any classes or method names, update the hook specifications in `WatusiCrack.m` while preserving version-agnostic activation and avoiding fixed offsets or code-byte checks.
 - Keep the public README and repository description explicitly multiversion.
 
 ## Build commands
@@ -51,7 +51,7 @@ Package:
 
 ## Constraints
 
-- Keep hook installation gated on validating every required class and method signature before making any runtime changes.
+- Always attempt hook installation without version, dylib identity, or method signature gating.
 - Do not add fixed addresses, UUID checks, fixed binary sizes, or code-byte checks.
 - Keep rootful and rootless packaging, CI artifact uploads, and `v*` release publishing working.
 - Keep public documentation focused on supported runtime behavior, building, packaging, and installation; omit source-analysis terminology and references to other projects.

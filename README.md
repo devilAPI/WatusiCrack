@@ -4,14 +4,14 @@
 
 Source and CI build pipeline for `WatusiCrack.dylib`, a **multiversion** tweak for **Watusi 2.0** running inside WhatsApp 26.49.75.
 
-WatusiCrack is multiversion. The current build validates and targets Watusi 2.0 / WhatsApp 26.49.75.
+WatusiCrack is multiversion. The current build targets Watusi 2.0 / WhatsApp 26.49.75 and does not gate activation on a specific app or tweak version.
 
 - **Target:** Watusi 2.0 / WhatsApp 26.49.75 (`net.whatsapp.WhatsApp`), arm64
 - **Minimum iOS:** 15.5
 - **Output:** `WatusiCrack.dylib`, plus rootful and rootless `.deb` packages
 - **Install name:** `@executable_path/WatusiCrack.dylib`
 
-At load, the tweak validates the loaded Watusi image by its dylib identity and required Objective-C classes and method signatures, then attaches runtime hooks. Unsupported builds are left untouched. No fixed offsets or code-byte checks are tied to a single build, so compatible Watusi 2.x releases remain supported.
+At load, the tweak always attempts activation and attaches runtime hooks for whichever Watusi classes and methods are present. There is no version, dylib identity, or method signature check; missing hooks are skipped and retried. No fixed offsets or code-byte checks are tied to a single build, so compatible Watusi releases remain supported.
 
 ## Download
 

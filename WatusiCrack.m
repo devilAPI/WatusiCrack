@@ -12,7 +12,6 @@
 #import <stdbool.h>
 #import <stddef.h>
 
-static void *WTCImage = NULL;
 static IMP WTCOriginalSnapshot = NULL;
 static IMP WTCOriginalLicenceStateChanged = NULL;
 static dispatch_source_t WTCStateTimer = NULL;
@@ -22,83 +21,6 @@ static bool WTCRetryPending = false;
 static bool WTCLoggedFailure = false;
 
 static void WTCTryInstallHooks(unsigned attempt);
-
-static bool WTCImageMatches(const struct mach_header_64 *header) {
-    if (header == NULL || header->magic != MH_MAGIC_64 || header->cputype != CPU_TYPE_ARM64) {
-        return false;
-    }
-
-    uint32_t count = header->ncmds;
-    if (count == 0 || count > 0x4000 || header->sizeofcmds < 8 || header->sizeofcmds > 0x1000000) {
-        return false;
-    }
-
-    const uint8_t *cursor = (const uint8_t *)(header + 1);
-    const uint8_t *end = cursor + header->sizeofcmds;
-    bool installNameMatches = false;
-    bool textSegmentMatches = false;
-
-    while (count-- > 0) {
-        if ((size_t)(end - cursor) < 8) {
-            return false;
-        }
-        const struct load_command *command = (const struct load_command *)cursor;
-        uint32_t commandSize = command->cmdsize;
-        if (commandSize < 8 || (size_t)(end - cursor) < commandSize) {
-            return false;
-        }
-
-        if (command->cmd == LC_ID_DYLIB && commandSize >= sizeof(struct dylib_command)) {
-            const struct dylib_command *dylib = (const struct dylib_command *)command;
-            uint32_t nameOffset = dylib->dylib.name.offset;
-            if (nameOffset < commandSize) {
-                const char *name = (const char *)command + nameOffset;
-                size_t maxLength = (size_t)(commandSize - nameOffset);
-                if (memchr(name, '\0', maxLength) != NULL) {
-                    const char *base = strrchr(name, '/');
-                    base = base != NULL ? base + 1 : name;
-                    if (strcmp(base, "Watusi.dylib") == 0) {
-                        installNameMatches = true;
-                    }
-                }
-            }
-        } else if (command->cmd == LC_SEGMENT_64 && commandSize >= sizeof(struct segment_command_64)) {
-            const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
-            if (strncmp(segment->segname, "__TEXT", 16) == 0 &&
-                segment->vmaddr == 0 && segment->vmsize > 0x10000) {
-                textSegmentMatches = true;
-            }
-        }
-        cursor += commandSize;
-    }
-
-    return cursor == end && installNameMatches && textSegmentMatches;
-}
-
-static bool WTCClassOwnedByImage(Class cls, void *image) {
-    if (cls == Nil || image == NULL) {
-        return false;
-    }
-    const char *imageName = class_getImageName(cls);
-    if (imageName == NULL) {
-        return false;
-    }
-    const char *base = strrchr(imageName, '/');
-    base = base != NULL ? base + 1 : imageName;
-    return strcmp(base, "Watusi.dylib") == 0;
-}
-
-static bool WTCMethodInImage(Method method, void *image) {
-    if (method == NULL || image == NULL) {
-        return false;
-    }
-    IMP implementation = method_getImplementation(method);
-    Dl_info info;
-    if (implementation == NULL || dladdr((const void *)implementation, &info) == 0) {
-        return false;
-    }
-    return info.dli_fbase == image;
-}
 
 static bool WTCIsBooleanEncoding(const char *encoding) {
     return encoding != NULL &&
@@ -201,12 +123,12 @@ static bool WTCForceFlagsStoreState(id store) {
 }
 
 static void WTCApplyFlagsState(void) {
-    if (!WTCHooksInstalled || WTCImage == NULL) {
+    if (!WTCHooksInstalled) {
         return;
     }
 
     Class storeClass = objc_getClass("WSFlagsStore");
-    if (storeClass == Nil || !WTCClassOwnedByImage(storeClass, WTCImage)) {
+    if (storeClass == Nil) {
         return;
     }
 
@@ -263,57 +185,47 @@ typedef struct {
     const char *className;
     const char *selectorName;
     bool classMethod;
-    const char *types;
     IMP replacement;
     IMP *original;
-    bool required;
 } WTCHookSpec;
 
 static const WTCHookSpec WTCHookSpecs[] = {
-    { "WSThemesUI", "isLicensed", true, "B16@0:8", (IMP)WTCReturnYes, NULL, true },
-    { "WSThemesUI", "requireLicenseFromController:", true, "B24@0:8@16", (IMP)WTCReturnYes, NULL, true },
-    { "WSThemesUI", "requireLicenseFromController:messageKey:", true, "B32@0:8@16@24", (IMP)WTCReturnYes, NULL, true },
-    { "WSThemeSnapshot", "snapshotWithTheme:selection:licensed:", true, "@36@0:8@16@24B32", (IMP)WTCSnapshotWithLicense, &WTCOriginalSnapshot, true },
-    { "VPfTymKxN", "currentLicenceIssue", true, "q16@0:8", (IMP)WTCReturnZeroLongLong, NULL, true },
-    { "WSSettingsHost", "settingsHasValidLicense", false, "B16@0:8", (IMP)WTCReturnYes, NULL, true },
-    { "WSSettingsHost", "settingsKeyIsLocked:", false, "B24@0:8@16", (IMP)WTCReturnNo, NULL, true },
-    { "WSFlagsCloudHost", "flagsIsLicensed", false, "B16@0:8", (IMP)WTCReturnYes, NULL, true },
-    { "WSFlagsCloudHost", "flagsValuesEnabled", false, "B16@0:8", (IMP)WTCReturnYes, NULL, true },
-    { "WSFlagsStore", "isEnabled", false, "B16@0:8", (IMP)WTCReturnYes, NULL, true },
-    { "WSContentHost", "contentIsLicensed", false, "B16@0:8", (IMP)WTCReturnYes, NULL, true },
-    { "VPfTymKxN", "publishedLicensed", false, "B16@0:8", (IMP)WTCReturnYes, NULL, true },
-    { "VPfTymKxN", "integrityOK", false, "B16@0:8", (IMP)WTCReturnYes, NULL, true },
-    { "VPfTymKxN", "graceStillValid", false, "B16@0:8", (IMP)WTCReturnYes, NULL, true },
-    { "VPfTymKxN", "hasTrustedAnchor", false, "B16@0:8", (IMP)WTCReturnYes, NULL, false },
-    { "VPfTymKxN", "checkLicensedFit", false, "v16@0:8", (IMP)WTCNoOp, NULL, false },
-    { "FRContentUI", "isLicensed", true, "B16@0:8", (IMP)WTCReturnYes, NULL, false },
-    { "WSThemesUI", "showLicenseMessage:fromController:", true, "v32@0:8@16@24", (IMP)WTCNoOp, NULL, false },
-    { "WSFontsHost", "fontsPresentLicensePromptForError:fromController:", false, "v32@0:8@16@24", (IMP)WTCNoOp, NULL, false },
-    { "WSFontsHost", "fontsPresentLicensePromptFromController:", false, "v24@0:8@16", (IMP)WTCNoOp, NULL, false },
-    { "WSSettingsSectionHelper", "showPurchaseAlertFromController:", true, "v24@0:8@16", (IMP)WTCNoOp, NULL, false },
+    { "WSThemesUI", "isLicensed", true, (IMP)WTCReturnYes, NULL },
+    { "WSThemesUI", "requireLicenseFromController:", true, (IMP)WTCReturnYes, NULL },
+    { "WSThemesUI", "requireLicenseFromController:messageKey:", true, (IMP)WTCReturnYes, NULL },
+    { "WSThemeSnapshot", "snapshotWithTheme:selection:licensed:", true, (IMP)WTCSnapshotWithLicense, &WTCOriginalSnapshot },
+    { "VPfTymKxN", "currentLicenceIssue", true, (IMP)WTCReturnZeroLongLong, NULL },
+    { "WSSettingsHost", "settingsHasValidLicense", false, (IMP)WTCReturnYes, NULL },
+    { "WSSettingsHost", "settingsKeyIsLocked:", false, (IMP)WTCReturnNo, NULL },
+    { "WSFlagsCloudHost", "flagsIsLicensed", false, (IMP)WTCReturnYes, NULL },
+    { "WSFlagsCloudHost", "flagsValuesEnabled", false, (IMP)WTCReturnYes, NULL },
+    { "WSFlagsStore", "isEnabled", false, (IMP)WTCReturnYes, NULL },
+    { "WSContentHost", "contentIsLicensed", false, (IMP)WTCReturnYes, NULL },
+    { "VPfTymKxN", "publishedLicensed", false, (IMP)WTCReturnYes, NULL },
+    { "VPfTymKxN", "integrityOK", false, (IMP)WTCReturnYes, NULL },
+    { "VPfTymKxN", "graceStillValid", false, (IMP)WTCReturnYes, NULL },
+    { "VPfTymKxN", "hasTrustedAnchor", false, (IMP)WTCReturnYes, NULL },
+    { "VPfTymKxN", "checkLicensedFit", false, (IMP)WTCNoOp, NULL },
+    { "FRContentUI", "isLicensed", true, (IMP)WTCReturnYes, NULL },
+    { "WSThemesUI", "showLicenseMessage:fromController:", true, (IMP)WTCNoOp, NULL },
+    { "WSFontsHost", "fontsPresentLicensePromptForError:fromController:", false, (IMP)WTCNoOp, NULL },
+    { "WSFontsHost", "fontsPresentLicensePromptFromController:", false, (IMP)WTCNoOp, NULL },
+    { "WSSettingsSectionHelper", "showPurchaseAlertFromController:", true, (IMP)WTCNoOp, NULL },
 };
 
-static bool WTCResolveHookSpec(const WTCHookSpec *spec, void *image, Class *outClass, Method *outMethod) {
-    if (spec == NULL || image == NULL || outClass == NULL || outMethod == NULL) {
+static bool WTCResolveHookSpec(const WTCHookSpec *spec, Class *outClass, Method *outMethod) {
+    if (spec == NULL || outClass == NULL || outMethod == NULL) {
         return false;
     }
 
     Class cls = objc_getClass(spec->className);
-    if (cls == Nil || !WTCClassOwnedByImage(cls, image)) {
+    if (cls == Nil) {
         return false;
     }
 
     SEL selector = sel_registerName(spec->selectorName);
     Method method = spec->classMethod ? class_getClassMethod(cls, selector) : class_getInstanceMethod(cls, selector);
     if (method == NULL) {
-        return false;
-    }
-
-    const char *types = method_getTypeEncoding(method);
-    if (types == NULL || strcmp(types, spec->types) != 0) {
-        return false;
-    }
-    if (!WTCMethodInImage(method, image)) {
         return false;
     }
 
@@ -334,46 +246,19 @@ static void WTCScheduleRetry(unsigned attempt) {
 }
 
 static void WTCTryInstallHooks(unsigned attempt) {
-    if (WTCHooksInstalled || WTCImage == NULL) {
-        return;
-    }
-    if (!WTCImageMatches((const struct mach_header_64 *)WTCImage)) {
+    if (WTCHooksInstalled) {
         return;
     }
 
     const size_t specCount = sizeof(WTCHookSpecs) / sizeof(WTCHookSpecs[0]);
-    if (specCount > 32) {
-        return;
-    }
-
-    Class resolvedClasses[32];
-    Method resolvedMethods[32];
-    bool valid[32];
-    bool requiredOK = true;
+    bool installedAny = false;
 
     for (size_t index = 0; index < specCount; index++) {
-        valid[index] = WTCResolveHookSpec(&WTCHookSpecs[index], WTCImage, &resolvedClasses[index], &resolvedMethods[index]);
-        if (!valid[index] && WTCHookSpecs[index].required) {
-            requiredOK = false;
-            break;
-        }
-    }
-
-    if (!requiredOK) {
-        if (attempt < 80) {
-            WTCScheduleRetry(attempt + 1);
-        } else if (!WTCLoggedFailure) {
-            WTCLoggedFailure = true;
-            NSLog(@"[WatusiCrack] Unsupported Watusi image, method signatures or existing wrappers; hooks skipped");
-        }
-        return;
-    }
-
-    for (size_t index = 0; index < specCount; index++) {
-        if (!valid[index]) {
+        Class cls = Nil;
+        Method method = NULL;
+        if (!WTCResolveHookSpec(&WTCHookSpecs[index], &cls, &method)) {
             continue;
         }
-        Method method = resolvedMethods[index];
         IMP current = method_getImplementation(method);
         IMP *original = WTCHookSpecs[index].original;
         if (original != NULL && *original == NULL) {
@@ -382,49 +267,49 @@ static void WTCTryInstallHooks(unsigned attempt) {
         if (current != WTCHookSpecs[index].replacement) {
             method_setImplementation(method, WTCHookSpecs[index].replacement);
         }
+        installedAny = true;
     }
 
     Class flagsClass = objc_getClass("WSFlagsStore");
-    if (flagsClass != Nil && WTCClassOwnedByImage(flagsClass, WTCImage)) {
+    if (flagsClass != Nil) {
         SEL selector = sel_registerName("licenceStateChanged");
         Method method = class_getInstanceMethod(flagsClass, selector);
-        const char *licenceTypes = method != NULL ? method_getTypeEncoding(method) : NULL;
         WTCFlagsLayout layout;
-        if (method != NULL && licenceTypes != NULL && strcmp(licenceTypes, "v16@0:8") == 0 &&
-            WTCMethodInImage(method, WTCImage) && WTCFlagsLayoutForClass(flagsClass, &layout)) {
+        if (method != NULL && WTCFlagsLayoutForClass(flagsClass, &layout)) {
             IMP current = method_getImplementation(method);
             WTCOriginalLicenceStateChanged = current;
             if (current != (IMP)WTCLicenceStateChanged) {
                 method_setImplementation(method, (IMP)WTCLicenceStateChanged);
             }
+            installedAny = true;
         }
     }
 
+    if (!installedAny) {
+        if (attempt < 80) {
+            WTCScheduleRetry(attempt + 1);
+        } else if (!WTCLoggedFailure) {
+            WTCLoggedFailure = true;
+            NSLog(@"[WatusiCrack] Watusi classes or methods not found; hooks skipped");
+        }
+        return;
+    }
+
     WTCHooksInstalled = true;
+    WTCApplyFlagsState();
     NSLog(@"[WatusiCrack] Installed runtime license hooks");
 }
 
 static void WTCImageAdded(const struct mach_header *header, intptr_t slide) {
+    (void)header;
     (void)slide;
-    void *image = (void *)header;
-    if (!WTCImageMatches((const struct mach_header_64 *)image)) {
-        return;
-    }
-    WTCImage = image;
     dispatch_async(dispatch_get_main_queue(), ^{
         WTCTryInstallHooks(0);
     });
 }
 
-static void WTCImageRemoved(const struct mach_header *header, intptr_t slide) {
-    (void)slide;
-    void *image = (void *)header;
-    __sync_bool_compare_and_swap(&WTCImage, image, NULL);
-}
-
 __attribute__((constructor)) static void WTCInitializeCrack(void) {
     _dyld_register_func_for_add_image(WTCImageAdded);
-    _dyld_register_func_for_remove_image(WTCImageRemoved);
 
     dispatch_queue_t queue = dispatch_queue_create("com.devilapi.watusicrack.state", DISPATCH_QUEUE_SERIAL);
     WTCStateTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
@@ -445,7 +330,7 @@ __attribute__((constructor)) static void WTCInitializeCrack(void) {
                         (void)note;
                         WTCApplyFlagsState();
                     }];
-        if (WTCImage != NULL && !WTCHooksInstalled) {
+        if (!WTCHooksInstalled) {
             WTCTryInstallHooks(0);
         }
     });
