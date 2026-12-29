@@ -567,9 +567,6 @@ static const WTCHookSpec WTCHookSpecs[] = {
     { "WSFontsHost", "fontsPresentLicensePromptForError:fromController:", false, (IMP)WTCNoOp, NULL },
     { "WSFontsHost", "fontsPresentLicensePromptFromController:", false, (IMP)WTCNoOp, NULL },
     { "WSSettingsSectionHelper", "showPurchaseAlertFromController:", true, (IMP)WTCNoOp, NULL },
-    { "FRSafeMode", "isActive", true, (IMP)WTCReturnNo, NULL },
-    { "FRSafeMode", "safeModeBarButtonItem", true, (IMP)WTCReturnNil, NULL },
-    { "FRSafeMode", "onApplicationDidFinishLaunching", true, (IMP)WTCNoOp, NULL },
     { "FRSettingsViewController", "presentPurchaseFlow", false, (IMP)WTCNoOp, NULL },
 };
 
