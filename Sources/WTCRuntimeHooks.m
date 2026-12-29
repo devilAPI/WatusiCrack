@@ -11,7 +11,6 @@
 #import <stddef.h>
 
 #import "WTCRuntimeHooks.h"
-#import "WTCGoogleFonts.h"
 
 static IMP WTCOriginalSnapshot = NULL;
 static IMP WTCOriginalLicenceStateChanged = NULL;
@@ -650,7 +649,6 @@ static void WTCTryInstallHooks(unsigned attempt) {
     }
 
     WTCInstallGateHooks();
-    WTCInstallGoogleFontsFallback();
 
     if (newlyInstalledCount > 0) {
         WTCHooksInstalled = true;

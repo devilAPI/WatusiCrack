@@ -4,7 +4,7 @@
 
 Dylib-only runtime bypass for specific **Watusi 2.0** binary layouts running inside regular WhatsApp (`net.whatsapp.WhatsApp`) or WhatsApp Business (`net.whatsapp.WhatsAppSMB`), including non-jailbroken iOS 26 / LiveContainer setups.
 
-- **Version:** 2.0.3
+- **Version:** 2.0.4
 - **Verified target:** Regular WhatsApp with the official Watusi 2.0 sideload/LiveContainer binary, arm64
 - **Minimum iOS:** 15.5 (build target, not a compatibility guarantee)
 - **Install name:** `@executable_path/WatusiCrack.dylib`
@@ -47,10 +47,6 @@ Other combinations may load or partially work through the Objective-C hooks, but
 
 The jailbreak filter plist mirrors the bundle list shipped by Watusi itself: regular and Business WhatsApp (including the numbered clones `net.whatsapp.WhatsApp1`–`5`, `net.whatsapp.WhatsAppSMB1`–`5`, `net.whatsapp1-5.WhatsApp`, `tv.othman.whatsapp-*` and `tech.othman.whatsappb-*`) plus the `com.fouadraheb.watusi` and `com.fouadraheb.watusiSMB` package identifiers.
 
-## Google Fonts downloads
-
-Watusi's font list is public, but the font *files* are served from an endpoint that requires a logged-in account token. WatusiCrack lets Watusi try its own download first and, when no files come back, fetches the same styles from Google's own font host (`fonts.gstatic.com`) and feeds them to Watusi's existing importer, so the fonts are installed with the theme/font features intact.
-
 ## Download
 
 Get prebuilt artifacts from [Releases](https://github.com/devilAPI/WatusiCrack/releases), or download the latest successful GitHub Actions artifact.
@@ -80,7 +76,7 @@ IOS_SDK=/path/to/iPhoneOS.sdk LDID=/path/to/ldid ./build.sh
 Package the `.deb` files:
 
 ```sh
-./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.0.3
+./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.0.4
 ```
 
 ## CI
@@ -95,7 +91,7 @@ Package the `.deb` files:
 
 Use an IPA signing tool that supports dylib injection, such as Feather/ESign on-device or Sideloadly on desktop.
 
-1. Import a compatible Watusi IPA for regular WhatsApp. Version 2.0.3 is verified with the official Watusi 2.0 sideload build; other versions are untested.
+1. Import a compatible Watusi IPA for regular or Business WhatsApp. The official Watusi 2.0 sideload build is verified; other versions are untested.
 2. Choose **Inject Dylib** / **Tweak Injection** and select `WatusiCrack.dylib`. If your tool asks for a tweak package instead, use the matching `.deb`.
 3. Keep the original `Watusi.dylib` in the IPA; do not pre-patch it. Remove any older `WatusiCrack` entry from the injection list.
 4. Sign and install the IPA, then force-quit and relaunch WhatsApp.
@@ -104,7 +100,7 @@ The bundle path is `Payload/WhatsApp.app`, so the injected dylib must end up at 
 
 ## Use with LiveContainer
 
-1. Open LiveContainer, tap **+**, and import a compatible Watusi IPA for regular WhatsApp. Version 2.0.3 is verified with the official Watusi 2.0 sideload build; other versions, including Business builds, are untested.
+1. Open LiveContainer, tap **+**, and import a compatible Watusi IPA for regular or Business WhatsApp. The official Watusi 2.0 sideload build is verified on both; other versions are untested.
 2. Open the app's menu and choose the tweak/dylib injection option.
 3. Import `WatusiCrack.dylib`. Delete any older WatusiCrack copies first so only one copy is loaded.
 4. Launch WhatsApp from LiveContainer. Force-quit LiveContainer and reopen it if you added the dylib while the app was running.
