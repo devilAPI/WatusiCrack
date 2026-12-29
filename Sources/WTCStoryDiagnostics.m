@@ -21,6 +21,7 @@ static IMP WTCOrigModelForInfo = NULL;
 static IMP WTCOrigPrefetch = NULL;
 static IMP WTCOrigCellTap = NULL;
 static IMP WTCOrigBarTap = NULL;
+static IMP WTCOrigViewerInit = NULL;
 static bool WTCStoryDiagInstalled = false;
 
 static NSMutableString *WTCReport = nil;
@@ -191,6 +192,63 @@ static void WTCLogViewerClassState(void) {
     WTCLogStoryDiag(@"viewer class: found=%p respondsTo10ArgInit=%d", (void *)viewer, responds);
 }
 
+static const char *WTCViewerInitSelector = "initWithStatus:initialStatusInfo:statusInfoItems:chainedStatusInfoItems:autoAdvanceChatSession:fromOrigin:originIndex:disableAds:shownFromStatusDetailScreen:userContext:";
+
+static id WTCStoryDiagViewerInit(id self, SEL command, id status, id initialStatusInfo, id statusInfoItems, id chainedStatusInfoItems, BOOL autoAdvanceChatSession, long long fromOrigin, long long originIndex, BOOL disableAds, BOOL shownFromStatusDetailScreen, id userContext) {
+    WTCLogStoryDiag(@"viewerInit enter self=%p status=%@ initial=%@ items=%lu chained=%lu autoAdvance=%d fromOrigin=%lld originIndex=%lld disableAds=%d shownFromDetail=%d userContext=%@",
+        (void *)self,
+        status != nil ? NSStringFromClass([status class]) : @"(nil)",
+        initialStatusInfo != nil ? NSStringFromClass([initialStatusInfo class]) : @"(nil)",
+        statusInfoItems != nil ? (unsigned long)[statusInfoItems count] : (unsigned long)0,
+        chainedStatusInfoItems != nil ? (unsigned long)[chainedStatusInfoItems count] : (unsigned long)0,
+        autoAdvanceChatSession, (long long)fromOrigin, (long long)originIndex, disableAds, shownFromStatusDetailScreen,
+        userContext != nil ? NSStringFromClass([userContext class]) : @"(nil)");
+    id result = WTCOrigViewerInit != NULL
+        ? ((id (*)(id, SEL, id, id, id, id, BOOL, long long, long long, BOOL, BOOL, id))WTCOrigViewerInit)(
+            self, command, status, initialStatusInfo, statusInfoItems, chainedStatusInfoItems,
+            autoAdvanceChatSession, fromOrigin, originIndex, disableAds, shownFromStatusDetailScreen, userContext)
+        : nil;
+    WTCLogStoryDiag(@"viewerInit returned %@", result != nil ? NSStringFromClass([result class]) : @"(nil)");
+    if (result == nil) {
+        // Retry once with identical arguments: distinguishes deterministic
+        // argument/state rejection from a transient first-call failure.
+        result = ((id (*)(id, SEL, id, id, id, id, BOOL, long long, long long, BOOL, BOOL, id))objc_msgSend)(
+            self, command, status, initialStatusInfo, statusInfoItems, chainedStatusInfoItems,
+            autoAdvanceChatSession, fromOrigin, originIndex, disableAds, shownFromStatusDetailScreen, userContext);
+        WTCLogStoryDiag(@"viewerInit retry returned %@", result != nil ? NSStringFromClass([result class]) : @"(nil)");
+    }
+    return result;
+}
+
+static void WTCLogViewerInitImplementation(void) {
+    Class viewer = NSClassFromString(@"WAStatusViewerViewController");
+    if (viewer == Nil) {
+        return;
+    }
+    Method method = class_getInstanceMethod(viewer, sel_registerName(WTCViewerInitSelector));
+    if (method == NULL) {
+        WTCLogStoryDiag(@"viewerInit IMP: method missing");
+        return;
+    }
+    uintptr_t imp = (uintptr_t)method_getImplementation(method);
+    uintptr_t watusiBase = 0;
+    uintptr_t watusiEnd = 0;
+    uint32_t imageCount = _dyld_image_count();
+    for (uint32_t index = 0; index < imageCount; index++) {
+        const char *name = _dyld_get_image_name(index);
+        const char *last = name != NULL ? strrchr(name, '/') : NULL;
+        if (name != NULL && strcmp(last != NULL ? last + 1 : name, "Watusi.dylib") == 0) {
+            const struct mach_header *header = _dyld_get_image_header(index);
+            watusiBase = (uintptr_t)header;
+            watusiEnd = watusiBase + 0xf04000u;
+            break;
+        }
+    }
+    WTCLogStoryDiag(@"viewerInit IMP=%p watusi=%p..%p inWatusi=%d",
+        (void *)imp, (void *)watusiBase, (void *)watusiEnd,
+        watusiBase != 0 && imp >= watusiBase && imp < watusiEnd);
+}
+
 static void WTCStoryDiagCellTap(id self, SEL command) {
     id delegate = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("delegate"));
     id item = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("item"));
@@ -259,6 +317,7 @@ static void WTCStoryDiagPresent(id self, SEL command, id initialStatusInfo, id s
         initialStatusInfo != nil ? NSStringFromClass([initialStatusInfo class]) : @"(nil)",
         statusInfoItems != nil ? (unsigned long)[statusInfoItems count] : (unsigned long)0);
     WTCLogViewerClassState();
+    WTCLogViewerInitImplementation();
     WTCLogSentinelState();
     if (WTCOrigPresent != NULL) {
         ((void (*)(id, SEL, id, id))WTCOrigPresent)(self, command, initialStatusInfo, statusInfoItems);
@@ -315,12 +374,13 @@ static void WTCTryInstallStoryDiagnostics(void) {
     WTCSwizzleInstanceMethod("WSStatusesBarManager", "presentStatusViewerWithInitialStatusInfo:statusInfoItems:", (IMP)WTCStoryDiagPresent, &WTCOrigPresent);
     WTCSwizzleInstanceMethod("WSStatusManager", "statusInfoModelForInfo:", (IMP)WTCStoryDiagModelForInfo, &WTCOrigModelForInfo);
     WTCSwizzleInstanceMethod("WSStatusManager", "prefetchRecentStatusesForStatusInfoModels:completion:", (IMP)WTCStoryDiagPrefetch, &WTCOrigPrefetch);
+    WTCSwizzleInstanceMethod("WAStatusViewerViewController", WTCViewerInitSelector, (IMP)WTCStoryDiagViewerInit, &WTCOrigViewerInit);
 
     if (WTCOrigDidTap != NULL || WTCOrigPresent != NULL) {
         WTCStoryDiagInstalled = true;
-        WTCLogStoryDiag(@"story diagnostics installed (cell=%d bar=%d didTap=%d display=%d present=%d model=%d prefetch=%d)",
+        WTCLogStoryDiag(@"story diagnostics installed (cell=%d bar=%d didTap=%d display=%d present=%d model=%d prefetch=%d viewerInit=%d)",
             WTCOrigCellTap != NULL, WTCOrigBarTap != NULL, WTCOrigDidTap != NULL, WTCOrigDisplay != NULL,
-            WTCOrigPresent != NULL, WTCOrigModelForInfo != NULL, WTCOrigPrefetch != NULL);
+            WTCOrigPresent != NULL, WTCOrigModelForInfo != NULL, WTCOrigPrefetch != NULL, WTCOrigViewerInit != NULL);
         WTCLogViewerClassState();
         WTCLogSentinelState();
         id manager = WTCClassInstance(@"WSStatusesBarManager", @"sharedInstance");
