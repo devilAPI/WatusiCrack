@@ -164,22 +164,48 @@ static void *WTCExceptionHandlerThread(void *argument) {
                 uint64_t pc = state.__pc;
                 if (pc == helper || pc == helper + 4) {
                     uint64_t lr = state.__lr;
+                    const WTCSentinelBypassEntry *entry = NULL;
                     if (lr > base && (lr - base) <= 0xffffffffULL) {
-                        uint32_t lrOffset = (uint32_t)(lr - base);
-                        const WTCSentinelBypassEntry *entry = WTCSentinelBypassLookup(lrOffset);
-                        if (entry != NULL && entry->resumeOffset != entry->lrOffset) {
-                            state.__pc = base + entry->resumeOffset;
-                            uint32_t cpsr = (uint32_t)state.__cpsr;
-                            cpsr = (cpsr & ~0xF0000000u) | 0x60000000u;
-                            state.__cpsr = cpsr;
-                        } else {
-                            state.__pc = lr;
-                        }
-                        if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
-                            replyCode = KERN_SUCCESS;
+                        entry = WTCSentinelBypassLookup((uint32_t)(lr - base));
+                    }
+                    bool changed = false;
+                    if (entry != NULL && entry->kind == 1) {
+                        state.__pc = base + entry->resumeOffset;
+                        uint32_t cpsr = (uint32_t)state.__cpsr;
+                        cpsr = (cpsr & ~0xF0000000u) | 0x60000000u;
+                        state.__cpsr = cpsr;
+                        changed = true;
+                    } else if (entry != NULL && entry->kind == 2) {
+                        state.__x[0] = 0;
+                        state.__pc = lr;
+                        changed = true;
+                        arm_debug_state64_t debugState;
+                        mach_msg_type_number_t debugCount = ARM_DEBUG_STATE64_COUNT;
+                        if (thread_get_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, &debugCount) == KERN_SUCCESS) {
+                            debugState.__bvr[1] = base + entry->compareOffset;
+                            debugState.__bcr[1] = 0x1e5u;
+                            thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT);
                         }
                     } else {
                         state.__pc = lr;
+                        changed = true;
+                    }
+                    if (changed && thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
+                        replyCode = KERN_SUCCESS;
+                    }
+                } else {
+                    arm_debug_state64_t debugState;
+                    mach_msg_type_number_t debugCount = ARM_DEBUG_STATE64_COUNT;
+                    if (thread_get_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, &debugCount) == KERN_SUCCESS &&
+                        (debugState.__bcr[1] & 1u) != 0 &&
+                        debugState.__bvr[1] == pc) {
+                        uint32_t cpsr = (uint32_t)state.__cpsr;
+                        cpsr = (cpsr & ~0xF0000000u) | 0x60000000u;
+                        state.__cpsr = cpsr;
+                        state.__pc = pc + 4;
+                        debugState.__bvr[1] = 0;
+                        debugState.__bcr[1] = 0;
+                        thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT);
                         if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
                             replyCode = KERN_SUCCESS;
                         }
@@ -200,13 +226,25 @@ static void *WTCExceptionHandlerThread(void *argument) {
 }
 
 static void WTCApplyBreakpointToThread(thread_t thread) {
+    bool isCurrent = (thread == pthread_mach_thread_np(pthread_self()));
+    bool suspended = false;
+    if (!isCurrent && thread_suspend(thread) == KERN_SUCCESS) {
+        suspended = true;
+    }
+
     arm_debug_state64_t debugState;
     mach_msg_type_number_t count = ARM_DEBUG_STATE64_COUNT;
     if (thread_get_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, &count) != KERN_SUCCESS) {
+        if (suspended) {
+            thread_resume(thread);
+        }
         return;
     }
     uint64_t breakpoint = (uint64_t)WTCWatusiBase + WTC_SENTINEL_HELPER_OFFSET;
     if (debugState.__bvr[0] == breakpoint && (debugState.__bcr[0] & 1u) != 0) {
+        if (suspended) {
+            thread_resume(thread);
+        }
         return;
     }
     arm_debug_state64_t cleared;
@@ -215,6 +253,9 @@ static void WTCApplyBreakpointToThread(thread_t thread) {
     debugState.__bvr[0] = breakpoint;
     debugState.__bcr[0] = 0x1e5u;
     thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT);
+    if (suspended) {
+        thread_resume(thread);
+    }
 }
 
 static void WTCApplyBreakpointToAllThreads(void) {
