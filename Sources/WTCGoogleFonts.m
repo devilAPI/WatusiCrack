@@ -7,6 +7,7 @@
 #import <stdatomic.h>
 
 #import "WTCGoogleFonts.h"
+#import "WTCDebugLog.h"
 
 // Watusi's Google Fonts flow:
 //
@@ -243,6 +244,28 @@ static void WTCGoogleFetchFiles(NSString *family, NSArray<NSString *> *variants,
 // the UI; once disabled the original install path runs untouched.
 static bool WTCGoogleFontFallbackDisabled = false;
 
+// Diagnostic wrapper for FRGoogleFontCatalog -loadWithCompletion:. Logs the
+// catalog outcome so a failing font list can be identified from the log file.
+static void WTCGoogleLoadWithCompletion(id self, SEL command, id completion) {
+    IMP original = WTCGoogleFontOriginalIMP(object_getClass((id)self), command);
+    WTCDiagLog(@"catalog load requested");
+    if (original == NULL) {
+        WTCDiagLog(@"catalog load: original missing");
+        return;
+    }
+    id wrapped = [^(id error) {
+        if (error != nil) {
+            WTCDiagLog(@"catalog load finished with error: %@", error);
+        } else {
+            WTCDiagLog(@"catalog load finished without error");
+        }
+        if (completion != NULL) {
+            ((void (*)(id))completion)(error);
+        }
+    } copy];
+    ((void (*)(id, SEL, id))original)(self, command, wrapped);
+}
+
 static void WTCGoogleInstallFamily(id self, SEL command, id family, id variants, id progress, id completion) {
     IMP original = WTCGoogleFontOriginalIMP(object_getClass((id)self), command);
     if (original == NULL) {
@@ -286,16 +309,16 @@ static void WTCGoogleInstallFamily(id self, SEL command, id family, id variants,
             }
             return;
         }
-        NSLog(@"[WatusiCrack] Google Fonts server install failed for %@; downloading from Google", familyName);
+        WTCDiagLog(@"install fallback for %@ variants=%@", familyName, variantNames);
         WTCGoogleFetchFiles(familyName, variantNames, ^(NSDictionary *downloaded) {
             if (downloaded == nil) {
+                WTCDiagLog(@"Google download failed for %@", familyName);
                 if (forwardedCompletion != nil) {
                     ((void (*)(id, id))forwardedCompletion)(nil, error);
                 }
                 return;
             }
-            NSLog(@"[WatusiCrack] Downloaded %lu Google Font file(s) for %@",
-                  (unsigned long)downloaded.count, familyName);
+            WTCDiagLog(@"downloaded %lu file(s) for %@", (unsigned long)downloaded.count, familyName);
             id forwardFamily = arguments[0];
             id forwardVariants = arguments[1] == [NSNull null] ? nil : arguments[1];
             id forwardProgress = arguments[2] == [NSNull null] ? nil : arguments[2];
@@ -340,5 +363,33 @@ void WTCInstallGoogleFontsFallback(void) {
         table[filesKey] = [NSValue valueWithPointer:(void *)method_getImplementation(filesMethod)];
     }
     method_setImplementation(method, (IMP)WTCGoogleInstallFamily);
-    NSLog(@"[WatusiCrack] Google Fonts install fallback installed");
+
+    SEL loadSelector = sel_registerName("loadWithCompletion:");
+    Method loadMethod = class_getInstanceMethod(cls, loadSelector);
+    if (loadMethod != NULL) {
+        NSString *loadKey = WTCGoogleFontIMPKey(cls, loadSelector);
+        IMP loadCurrent = method_getImplementation(loadMethod);
+        if ((IMP)table[loadKey].pointerValue != loadCurrent) {
+            table[loadKey] = [NSValue valueWithPointer:(void *)loadCurrent];
+            method_setImplementation(loadMethod, (IMP)WTCGoogleLoadWithCompletion);
+        }
+    }
+
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        WTCDiagLog(@"font fallback installed (catalog=%d)", loadMethod != NULL);
+        // Reachability check for the endpoints involved, logged once per launch.
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration ephemeralSessionConfiguration]];
+        for (NSString *url in @[ @"https://fouadraheb.com/api/fonts/catalog",
+                                 @"https://fouadraheb.com/api/fonts/files?family=Roboto&variants=regular" ]) {
+            NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+            [request setValue:@"8" forHTTPHeaderField:@"X-Tweak-Product-ID"];
+            [request setValue:@"2.0" forHTTPHeaderField:@"X-Tweak-Version"];
+            [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse *)response statusCode] : -1;
+                NSString *body = data.length > 0 ? [[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(0, MIN((NSUInteger)120, data.length))] encoding:NSUTF8StringEncoding] : nil;
+                WTCDiagLog(@"probe %@ -> %ld %@ %@", url.lastPathComponent, (long)status, error ?: @"", body ?: @"");
+            }] resume];
+        }
+    });
 }
