@@ -51,7 +51,7 @@ typedef struct {
 #define WTC_SENTINEL_STORY_SEED_BASE 0x1be4d23f1645d528ull
 
 static const uint64_t WTCStoryKeystream[] = {
-    0x0180649365e7076dull,
+    0x0108649365e7076dull,
     0x5861e6814031a1aaull,
     0x08fcf90f6b6a4984ull,
     0x000000005033fa68ull,
