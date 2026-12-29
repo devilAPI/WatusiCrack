@@ -16,13 +16,18 @@ static IMP WTCOriginalSnapshot = NULL;
 static IMP WTCOriginalLicenceStateChanged = NULL;
 static IMP WTCOriginalAdManagerSetInitialized = NULL;
 static IMP WTCOriginalAdManagerSetDelegate = NULL;
+static IMP WTCOriginalSettingsBoolForKey = NULL;
 static dispatch_source_t WTCStateTimer = NULL;
 static id WTCActivationObserver = nil;
 static bool WTCHooksInstalled = false;
 static bool WTCRetryPending = false;
 static bool WTCLoggedFailure = false;
+static bool WTCAppActive = false;
+static unsigned WTCBoolDiagChecks = 0;
+static unsigned WTCBoolBlockedLogs = 0;
 
 static void WTCTryInstallHooks(unsigned attempt);
+static void WTCForceLicenceState(void);
 
 static bool WTCIsBooleanEncoding(const char *encoding) {
     return encoding != NULL &&
@@ -129,6 +134,8 @@ static void WTCApplyFlagsState(void) {
         return;
     }
 
+    WTCForceLicenceState();
+
     Class storeClass = objc_getClass("WSFlagsStore");
     if (storeClass == Nil) {
         return;
@@ -196,8 +203,32 @@ static long long WTCReturnZeroLongLong(id self, SEL command) {
     return 0;
 }
 
+static void WTCDiagLog(NSString *message) {
+    if (message == nil) {
+        return;
+    }
+    NSLog(@"[WatusiCrack] %@", message);
+    static NSString *logPath = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        logPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"watusicrack-diag.log"];
+    });
+    if (logPath != nil) {
+        NSFileManager *manager = [NSFileManager defaultManager];
+        if (![manager fileExistsAtPath:logPath]) {
+            [manager createFileAtPath:logPath contents:nil attributes:nil];
+        }
+        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:logPath];
+        if (handle != nil) {
+            NSString *line = [message stringByAppendingString:@"\n"];
+            [handle seekToEndOfFile];
+            [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+            [handle closeFile];
+        }
+    }
+}
+
 static BOOL WTCBoolForKey(id self, SEL command, id key) {
-    (void)command;
     if (key == nil) {
         return NO;
     }
@@ -222,7 +253,17 @@ static BOOL WTCBoolForKey(id self, SEL command, id key) {
     if (value == nil) {
         return NO;
     }
-    return ((BOOL (*)(id, SEL))objc_msgSend)(value, sel_registerName("boolValue"));
+    BOOL result = ((BOOL (*)(id, SEL))objc_msgSend)(value, sel_registerName("boolValue"));
+
+    if (result && WTCOriginalSettingsBoolForKey != NULL && WTCBoolDiagChecks < 40) {
+        WTCBoolDiagChecks++;
+        BOOL original = ((BOOL (*)(id, SEL, id))WTCOriginalSettingsBoolForKey)(saver, command, key);
+        if (!original && WTCBoolBlockedLogs < 12) {
+            WTCBoolBlockedLogs++;
+            WTCDiagLog([NSString stringWithFormat:@"boolForKey Sentinel-blocked key=%@", key]);
+        }
+    }
+    return result;
 }
 
 static id WTCSnapshotWithLicense(id self, SEL command, id theme, id selection, BOOL licensed) {
@@ -240,6 +281,46 @@ static void WTCLicenceStateChanged(id self, SEL command) {
     }
 }
 
+static bool WTCWriteBooleanIvar(id object, Class cls, const char *name, uint8_t value) {
+    if (object == nil || cls == Nil || name == NULL) {
+        return false;
+    }
+    Ivar ivar = class_getInstanceVariable(cls, name);
+    if (ivar == NULL || !WTCIsBooleanEncoding(ivar_getTypeEncoding(ivar))) {
+        return false;
+    }
+    ptrdiff_t offset = ivar_getOffset(ivar);
+    if (offset < 0) {
+        return false;
+    }
+    uint8_t *field = (uint8_t *)object + offset;
+    if (*field != value) {
+        *field = value;
+    }
+    return true;
+}
+
+static void WTCForceLicenceState(void) {
+    if (!WTCAppActive) {
+        return;
+    }
+    Class cls = objc_getClass("VPfTymKxN");
+    if (cls == Nil) {
+        return;
+    }
+    SEL sharedSelector = sel_registerName("shared");
+    if (class_getClassMethod(cls, sharedSelector) == NULL) {
+        return;
+    }
+    id manager = ((id (*)(id, SEL))objc_msgSend)((id)cls, sharedSelector);
+    if (manager == nil) {
+        return;
+    }
+    WTCWriteBooleanIvar(manager, cls, "_integrityOK", 1);
+    WTCWriteBooleanIvar(manager, cls, "_hasTrustedAnchor", 1);
+    WTCWriteBooleanIvar(manager, cls, "_publishedLicensed", 1);
+}
+
 typedef struct {
     const char *className;
     const char *selectorName;
@@ -249,20 +330,6 @@ typedef struct {
 } WTCHookSpec;
 
 static const WTCHookSpec WTCHookSpecs[] = {
-    { "FNrWYJ66", "validateWithCompletion:", false, (IMP)WTCReturnNil, NULL },
-    { "FNrWYJ66", "exchangeWithAccessToken:installKey:retryOnAuth:completion:", false, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "validateNow", true, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "onForeground", true, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "observeAppActivation", false, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "observeProtectedDataAvailable", false, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "scheduleWarningTimer", false, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "validateNow", false, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "validateNowForReason:", false, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "validateNowForReason:queueIfBusy:", false, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "scheduleDarkRetry", false, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "scheduleAuthRetry", false, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "onForeground", false, (IMP)WTCReturnNil, NULL },
-    { "VPfTymKxN", "scheduleTimer", false, (IMP)WTCReturnNil, NULL },
     { "FRAManager", "delegate", false, (IMP)WTCReturnNil, NULL },
     { "FRAManager", "initialized", false, (IMP)WTCReturnNo, NULL },
     { "FRAManager", "initWithDelegate:packageId:", false, (IMP)WTCAdManagerInitWithDelegate, NULL },
@@ -281,13 +348,12 @@ static const WTCHookSpec WTCHookSpecs[] = {
     { "WSFlagsStore", "isActive", false, (IMP)WTCReturnYes, NULL },
     { "WSFlagsStore", "isPaused", false, (IMP)WTCReturnNo, NULL },
     { "WSFlagsStore", "needsRelaunch", false, (IMP)WTCReturnNo, NULL },
-    { "WSSettingsSaver", "boolForKey:", false, (IMP)WTCBoolForKey, NULL },
+    { "WSSettingsSaver", "boolForKey:", false, (IMP)WTCBoolForKey, &WTCOriginalSettingsBoolForKey },
     { "WSContentHost", "contentIsLicensed", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "publishedLicensed", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "integrityOK", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "graceStillValid", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "hasTrustedAnchor", false, (IMP)WTCReturnYes, NULL },
-    { "VPfTymKxN", "checkLicensedFit", false, (IMP)WTCReturnYes, NULL },
     { "FRContentUI", "isLicensed", true, (IMP)WTCReturnYes, NULL },
     { "WSThemesUI", "showLicenseMessage:fromController:", true, (IMP)WTCNoOp, NULL },
     { "WSFontsHost", "fontsPresentLicensePromptForError:fromController:", false, (IMP)WTCNoOp, NULL },
@@ -423,6 +489,7 @@ __attribute__((constructor)) static void WTCInitializeCrack(void) {
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(NSNotification *note) {
                         (void)note;
+                        WTCAppActive = true;
                         WTCApplyFlagsState();
                     }];
         if (!WTCHooksInstalled) {
