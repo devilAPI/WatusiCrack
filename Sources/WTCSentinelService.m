@@ -208,7 +208,29 @@ static void *WTCExceptionHandlerThread(void *argument) {
                     }
                 } else if (haveDebugState && (((debugState.__bcr[0] & 1u) != 0 && debugState.__bvr[0] == pc) || pc == state.__lr)) {
                     // Returned from the Sentinel helper; restore slot 0 to the
-                    // helper entry for the next call and let the caller continue.
+                    // helper entry and rebuild the compare slots for this call
+                    // site so they survive even if the kernel reports stale
+                    // debug state after a transient breakpoint move.
+                    for (int slot = 1; slot <= WTC_MAX_COMPARE_SLOTS; slot++) {
+                        debugState.__bvr[slot] = 0;
+                        debugState.__bcr[slot] = 0;
+                    }
+                    if (pc > base && (pc - base) <= 0xffffffffULL) {
+                        const WTCSentinelBypassEntry *entry = WTCSentinelBypassLookup((uint32_t)(pc - base));
+                        if (entry != NULL) {
+                            uint32_t armCount = entry->compareCount;
+                            if (armCount > WTC_MAX_COMPARE_SLOTS) {
+                                armCount = WTC_MAX_COMPARE_SLOTS;
+                            }
+                            for (uint32_t index = 0; index < armCount; index++) {
+                                uint32_t offset = entry->compareOffset[index];
+                                if (offset != 0) {
+                                    debugState.__bvr[1 + index] = base + offset;
+                                    debugState.__bcr[1 + index] = 0x1e5u;
+                                }
+                            }
+                        }
+                    }
                     debugState.__bvr[0] = helper;
                     debugState.__bcr[0] = 0x1e5u;
                     if (thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT) == KERN_SUCCESS) {
