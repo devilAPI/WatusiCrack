@@ -453,6 +453,91 @@ static id WTCHiddenChatJIDs(id self, SEL command) {
     return count == 0 ? nil : result;
 }
 
+static void WTCStatusPresentViewer(id self, SEL command, id initialStatusInfo, id statusInfoItems) {
+    (void)command;
+    Class viewerClass = NSClassFromString(@"WAStatusViewerViewController");
+    if (viewerClass == Nil) {
+        return;
+    }
+    id viewer = ((id (*)(id, SEL))objc_msgSend)((id)viewerClass, sel_registerName("alloc"));
+    if (viewer == nil) {
+        return;
+    }
+    BOOL disableAds = WTCReadSavedBool(@"wStatusHideAds");
+    id userContext = WTCSharedObject("WSContext", "mainContext");
+    typedef id (*WTCViewerInit)(id, SEL, id, id, id, id, BOOL, long long, long long, BOOL, BOOL, id);
+    WTCViewerInit initialize = (WTCViewerInit)objc_msgSend;
+    viewer = initialize(
+        viewer,
+        sel_registerName("initWithStatus:initialStatusInfo:statusInfoItems:chainedStatusInfoItems:autoAdvanceChatSession:fromOrigin:originIndex:disableAds:shownFromStatusDetailScreen:userContext:"),
+        nil,
+        initialStatusInfo,
+        statusInfoItems,
+        @[],
+        YES,
+        0,
+        0,
+        disableAds,
+        NO,
+        userContext);
+    if (viewer == nil) {
+        return;
+    }
+    ((void (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("setStatusViewerViewController:"), viewer);
+    ((void (*)(id, SEL, long long))objc_msgSend)(viewer, sel_registerName("setModalPresentationStyle:"), 0);
+    if (((BOOL (*)(id, SEL, SEL))objc_msgSend)(viewer, sel_registerName("respondsToSelector:"), sel_registerName("setDelegate:"))) {
+        ((void (*)(id, SEL, id))objc_msgSend)(viewer, sel_registerName("setDelegate:"), self);
+    }
+    id whatsApp = WTCSharedObject("FRWhatsApp", "sharedInstance");
+    id chatList = whatsApp != nil
+        ? ((id (*)(id, SEL))objc_msgSend)(whatsApp, sel_registerName("chatListViewController"))
+        : nil;
+    if (chatList == nil) {
+        return;
+    }
+    ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(
+        chatList,
+        sel_registerName("presentViewController:animated:completion:"),
+        viewer,
+        YES,
+        nil);
+}
+
+static void WTCStatusDisplayAtIndexPath(id self, SEL command, id indexPath) {
+    if (indexPath == nil) {
+        return;
+    }
+    NSInteger section = ((NSInteger (*)(id, SEL))objc_msgSend)(indexPath, sel_registerName("section"));
+    NSInteger item = ((NSInteger (*)(id, SEL))objc_msgSend)(indexPath, sel_registerName("item"));
+    id playlist = ((id (*)(id, SEL, NSInteger))objc_msgSend)(self, sel_registerName("playlistForSectionAtIndex:"), section);
+    if (playlist == nil) {
+        return;
+    }
+    NSUInteger count = ((NSUInteger (*)(id, SEL))objc_msgSend)(playlist, sel_registerName("count"));
+    if (item < 0 || (NSUInteger)item >= count) {
+        return;
+    }
+    id manager = WTCSharedObject("WSStatusManager", "shared");
+    if (manager == nil) {
+        return;
+    }
+    NSMutableArray *models = [NSMutableArray array];
+    id initialModel = nil;
+    for (NSUInteger index = 0; index < count; index++) {
+        id info = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(playlist, sel_registerName("objectAtIndexedSubscript:"), index);
+        id model = ((id (*)(id, SEL, id))objc_msgSend)(manager, sel_registerName("statusInfoModelForInfo:"), info);
+        if (model != nil) {
+            [models addObject:model];
+            if ((NSInteger)index == item) {
+                initialModel = model;
+            }
+        }
+    }
+    if (initialModel != nil) {
+        WTCStatusPresentViewer(self, command, initialModel, models);
+    }
+}
+
 static id WTCSnapshotWithLicense(id self, SEL command, id theme, id selection, BOOL licensed) {
     (void)licensed;
     IMP original = WTCOriginalSnapshot;
@@ -548,6 +633,8 @@ static const WTCHookSpec WTCHookSpecs[] = {
     { "WSHiddenChatsPredicates", "setHiddenJIDsProvider:", true, (IMP)WTCSetHiddenJIDsProvider, NULL },
     { "ONEventPolicy", "axisEnabled:", true, (IMP)WTCOnlineAxisEnabled, NULL },
     { "WSStatusesBarManager", "hidesWAStatusesRow", true, (IMP)WTCHidesWAStatusesRow, NULL },
+    { "WSStatusesBarManager", "displayStatusViewerControllerAtIndexPath:", false, (IMP)WTCStatusDisplayAtIndexPath, NULL },
+    { "WSStatusesBarManager", "presentStatusViewerWithInitialStatusInfo:statusInfoItems:", false, (IMP)WTCStatusPresentViewer, NULL },
     { "WSDirectUpdateHost", "directUpdateIsAvailable", false, (IMP)WTCReturnYes, NULL },
     { "WSThemesHomeViewController", "isAvailable", true, (IMP)WTCReturnYes, NULL },
     { "WSStudioHomeViewController", "isAvailable", true, (IMP)WTCReturnYes, NULL },
