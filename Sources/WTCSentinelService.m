@@ -49,9 +49,6 @@ static uint32_t WTCSentinelEntryCount = 0;
 static volatile bool WTCBreakpointRunning = false;
 static volatile bool WTCWatcherStarted = false;
 
-static void WTCTryInstallHooks(unsigned attempt);
-static void WTCForceLicenceState(void);
-
 static uintptr_t WTCFindWatusiBase(void) {
     uint32_t imageCount = _dyld_image_count();
     for (uint32_t index = 0; index < imageCount; index++) {
@@ -98,13 +95,43 @@ static const WTCSentinelBypassEntry *WTCSentinelBypassEntryForCompare(uint32_t c
     return NULL;
 }
 
-static bool WTCCompareAlreadyArmed(const arm_debug_state64_t *debugState, uint64_t base, uint32_t compareOffset) {
-    for (int slot = 1; slot <= WTC_MAX_COMPARE_SLOTS; slot++) {
-        if ((debugState->__bcr[slot] & 1u) != 0 && debugState->__bvr[slot] == base + compareOffset) {
-            return true;
+static bool WTCSetThreadDebugState(thread_t thread,
+                                   uint64_t slot0Address,
+                                   uint64_t returnAddress,
+                                   const WTCSentinelBypassEntry *entry,
+                                   uint32_t minimumCompareOffset) {
+    arm_debug_state64_t debugState;
+    memset(&debugState, 0, sizeof(debugState));
+
+    if (slot0Address != 0) {
+        debugState.__bvr[0] = slot0Address;
+        debugState.__bcr[0] = 0x1e5u;
+    }
+
+    uint32_t nextSlot = 1;
+    if (returnAddress != 0 && nextSlot < 4) {
+        debugState.__bvr[nextSlot] = returnAddress;
+        debugState.__bcr[nextSlot] = 0x1e5u;
+        nextSlot++;
+    }
+
+    if (entry != NULL) {
+        uint32_t compareCount = entry->compareCount;
+        if (compareCount > 4) {
+            compareCount = 4;
+        }
+        for (uint32_t index = 0; index < compareCount && nextSlot < 4; index++) {
+            uint32_t offset = entry->compareOffset[index];
+            if (offset == 0 || offset <= minimumCompareOffset) {
+                continue;
+            }
+            debugState.__bvr[nextSlot] = (uint64_t)WTCWatusiBase + offset;
+            debugState.__bcr[nextSlot] = 0x1e5u;
+            nextSlot++;
         }
     }
-    return false;
+
+    return thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT) == KERN_SUCCESS;
 }
 
 static void WTCReplyToException(WTCExceptionRequest *request, kern_return_t code) {
@@ -161,128 +188,52 @@ static void *WTCExceptionHandlerThread(void *argument) {
                 uint64_t base = (uint64_t)WTCWatusiBase;
                 uint64_t helper = base + WTC_SENTINEL_HELPER_OFFSET;
                 uint64_t pc = state.__pc;
-                arm_debug_state64_t debugState;
-                bool haveDebugState = false;
-                mach_msg_type_number_t debugCount = ARM_DEBUG_STATE64_COUNT;
-                if (thread_get_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, &debugCount) == KERN_SUCCESS) {
-                    haveDebugState = true;
+                uint32_t offset = 0;
+                if (pc > base && (pc - base) <= 0xffffffffULL) {
+                    offset = (uint32_t)(pc - base);
                 }
 
-                if (pc == helper) {
-                    uint64_t lr = state.__lr;
-                    const WTCSentinelBypassEntry *entry = NULL;
-                    if (lr > base && (lr - base) <= 0xffffffffULL) {
-                        entry = WTCSentinelBypassLookup((uint32_t)(lr - base));
-                    }
-                    if (haveDebugState) {
-                        for (int slot = 1; slot <= WTC_MAX_COMPARE_SLOTS; slot++) {
-                            debugState.__bvr[slot] = 0;
-                            debugState.__bcr[slot] = 0;
-                        }
-                        if (entry != NULL) {
-                            uint32_t armCount = entry->compareCount;
-                            if (armCount > WTC_MAX_COMPARE_SLOTS) {
-                                armCount = WTC_MAX_COMPARE_SLOTS;
-                            }
-                            for (uint32_t index = 0; index < armCount; index++) {
-                                uint32_t offset = entry->compareOffset[index];
-                                if (offset != 0) {
-                                    debugState.__bvr[1 + index] = base + offset;
-                                    debugState.__bcr[1 + index] = 0x1e5u;
-                                }
-                            }
-                        }
-                        // Move slot 0 to the helper's return address so the real
-                        // helper executes (including its keystream/decryption role)
-                        // and we trap again when control returns to the caller.
-                        debugState.__bvr[0] = lr;
-                        debugState.__bcr[0] = 0x1e5u;
-                        thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT);
+                const WTCSentinelBypassEntry *returnEntry = offset != 0 ? WTCSentinelBypassLookup(offset) : NULL;
+                const WTCSentinelBypassEntry *compareEntry = offset != 0 ? WTCSentinelBypassEntryForCompare(offset) : NULL;
+
+                if (pc == helper || pc == helper + 4) {
+                    // At the helper entry, temporarily move the breakpoint off the
+                    // helper so its first instruction can execute. Use a separate
+                    // slot for the caller return address; the helper breakpoint is
+                    // restored as soon as the real helper returns.
+                    if (WTCSetThreadDebugState(thread, 0, state.__lr, NULL, 0)) {
                         replyCode = KERN_SUCCESS;
                     } else {
                         state.__x[0] = 0;
-                        state.__pc = lr;
+                        state.__pc = state.__lr;
                         if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
                             replyCode = KERN_SUCCESS;
                         }
                     }
-                } else if (haveDebugState && (((debugState.__bcr[0] & 1u) != 0 && debugState.__bvr[0] == pc) || pc == state.__lr)) {
-                    // Returned from the Sentinel helper; restore slot 0 to the
-                    // helper entry and rebuild the compare slots for this call
-                    // site so they survive even if the kernel reports stale
-                    // debug state after a transient breakpoint move.
-                    for (int slot = 1; slot <= WTC_MAX_COMPARE_SLOTS; slot++) {
-                        debugState.__bvr[slot] = 0;
-                        debugState.__bcr[slot] = 0;
-                    }
-                    if (pc > base && (pc - base) <= 0xffffffffULL) {
-                        const WTCSentinelBypassEntry *entry = WTCSentinelBypassLookup((uint32_t)(pc - base));
-                        if (entry != NULL) {
-                            uint32_t armCount = entry->compareCount;
-                            if (armCount > WTC_MAX_COMPARE_SLOTS) {
-                                armCount = WTC_MAX_COMPARE_SLOTS;
-                            }
-                            for (uint32_t index = 0; index < armCount; index++) {
-                                uint32_t offset = entry->compareOffset[index];
-                                if (offset != 0) {
-                                    debugState.__bvr[1 + index] = base + offset;
-                                    debugState.__bcr[1 + index] = 0x1e5u;
-                                }
-                            }
-                        }
-                    }
-                    debugState.__bvr[0] = helper;
-                    debugState.__bcr[0] = 0x1e5u;
-                    if (thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT) == KERN_SUCCESS) {
+                } else if (returnEntry != NULL) {
+                    // Returned from the Sentinel helper. Restore the helper entry
+                    // breakpoint and arm every guard compare for this call site.
+                    if (WTCSetThreadDebugState(thread, helper, 0, returnEntry, 0)) {
                         replyCode = KERN_SUCCESS;
                     }
-                } else if (haveDebugState) {
-                    int matchedSlot = 0;
-                    for (int slot = 1; slot <= WTC_MAX_COMPARE_SLOTS; slot++) {
-                        if ((debugState.__bcr[slot] & 1u) != 0 && debugState.__bvr[slot] == pc) {
-                            matchedSlot = slot;
-                            break;
-                        }
+                } else if (compareEntry != NULL) {
+                    // A guard compare is about to execute. Force Z=1/C=1 and skip
+                    // the compare so the following cset/branch takes the valid path.
+                    uint32_t cpsr = (uint32_t)state.__cpsr;
+                    cpsr = (cpsr & ~0xF0000000u) | 0x60000000u;
+                    state.__cpsr = cpsr;
+                    state.__pc = pc + 4;
+
+                    bool debugInstalled = WTCSetThreadDebugState(thread, helper, 0, compareEntry, offset);
+                    if (debugInstalled &&
+                        thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
+                        replyCode = KERN_SUCCESS;
                     }
-                    if (matchedSlot != 0) {
-                        uint32_t cpsr = (uint32_t)state.__cpsr;
-                        cpsr = (cpsr & ~0xF0000000u) | 0x60000000u;
-                        state.__cpsr = cpsr;
-                        state.__pc = pc + 4;
-                        debugState.__bvr[matchedSlot] = 0;
-                        debugState.__bcr[matchedSlot] = 0;
-
-                        if (pc >= base && (pc - base) <= 0xffffffffULL) {
-                            const WTCSentinelBypassEntry *entry = WTCSentinelBypassEntryForCompare((uint32_t)(pc - base));
-                            if (entry != NULL) {
-                                for (uint32_t index = 0; index < entry->compareCount; index++) {
-                                    uint32_t offset = entry->compareOffset[index];
-                                    if (offset == 0 || offset == (uint32_t)(pc - base)) {
-                                        continue;
-                                    }
-                                    if (WTCCompareAlreadyArmed(&debugState, base, offset)) {
-                                        continue;
-                                    }
-                                    int freeSlot = 0;
-                                    for (int slot = 1; slot <= WTC_MAX_COMPARE_SLOTS; slot++) {
-                                        if ((debugState.__bcr[slot] & 1u) == 0) {
-                                            freeSlot = slot;
-                                            break;
-                                        }
-                                    }
-                                    if (freeSlot == 0) {
-                                        break;
-                                    }
-                                    debugState.__bvr[freeSlot] = base + offset;
-                                    debugState.__bcr[freeSlot] = 0x1e5u;
-                                }
-                            }
-                        }
-
-                        thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT);
-                        if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
-                            replyCode = KERN_SUCCESS;
-                        }
+                } else if (pc == state.__lr) {
+                    // Unknown helper call site: still restore the helper entry
+                    // breakpoint so subsequent protected calls remain covered.
+                    if (WTCSetThreadDebugState(thread, helper, 0, NULL, 0)) {
+                        replyCode = KERN_SUCCESS;
                     }
                 }
             }
@@ -315,18 +266,20 @@ static void WTCApplyBreakpointToThread(thread_t thread) {
         return;
     }
     uint64_t breakpoint = (uint64_t)WTCWatusiBase + WTC_SENTINEL_HELPER_OFFSET;
-    if ((debugState.__bcr[0] & 1u) != 0) {
+    bool hasActiveBreakpoint = false;
+    for (int slot = 0; slot < 4; slot++) {
+        if ((debugState.__bcr[slot] & 1u) != 0) {
+            hasActiveBreakpoint = true;
+            break;
+        }
+    }
+    if (hasActiveBreakpoint) {
         if (suspended) {
             thread_resume(thread);
         }
         return;
     }
-    arm_debug_state64_t cleared;
-    memset(&cleared, 0, sizeof(cleared));
-    thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&cleared, ARM_DEBUG_STATE64_COUNT);
-    debugState.__bvr[0] = breakpoint;
-    debugState.__bcr[0] = 0x1e5u;
-    thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT);
+    WTCSetThreadDebugState(thread, breakpoint, 0, NULL, 0);
     if (suspended) {
         thread_resume(thread);
     }

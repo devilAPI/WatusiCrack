@@ -4,7 +4,7 @@
 
 Dylib-only runtime bypass for **Watusi 1.0 through current Watusi 2.x** running inside WhatsApp (`net.whatsapp.WhatsApp`), including non-jailbroken iOS 26 / LiveContainer setups.
 
-- **Version:** 2.0.0
+- **Version:** 2.0.1
 - **Target:** Watusi 1.0+ / WhatsApp, arm64
 - **Minimum iOS:** 15.5
 - **Install name:** `@executable_path/WatusiCrack.dylib`
@@ -26,9 +26,9 @@ Instead, `WTCSentinelService` uses ARM64 debug registers:
 
 1. A Mach exception handler and watcher thread are started at load.
 2. Hardware breakpoint slot 0 traps every call to the Sentinel helper (`Watusi.dylib + 0x45259c`).
-3. The helper is emulated as returning `0` and the caller's full transform runs normally, preserving register side effects.
-4. The real helper executes normally (it also generates keystream data used to decrypt strings/class names); a temporary return-address breakpoint restores the helper breakpoint when it returns.
-5. Hardware breakpoint slots 1–3 are armed on all guard compares for that call site; at each compare trap the flags are forced to pass and execution continues after the compare.
+3. At the trap the breakpoint is temporarily moved to the caller's return address, so the real helper always executes normally — it also generates the keystream data used to decrypt strings and class names.
+4. When the helper returns, slot 0 is restored to the helper entry and hardware breakpoint slots 1–3 are armed on all guard compares for that call site.
+5. At each compare trap the CPU flags are forced to pass and execution continues after the compare, so every guarded check takes the licensed path.
 6. No executable page is ever modified.
 
 The bypass table in `Sources/WTCSentinelBypass.h` covers both official Watusi 2.0 layouts:
@@ -67,7 +67,7 @@ IOS_SDK=/path/to/iPhoneOS.sdk LDID=/path/to/ldid ./build.sh
 Package the `.deb` files:
 
 ```sh
-./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.0.0
+./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.0.1
 ```
 
 ## CI
