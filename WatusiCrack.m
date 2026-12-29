@@ -290,6 +290,145 @@ static BOOL WTCReadSavedBool(NSString *key) {
     return ((BOOL (*)(id, SEL))objc_msgSend)(value, sel_registerName("boolValue"));
 }
 
+typedef struct {
+    const char *className;
+    const char *selectorName;
+    bool classMethod;
+    const char *key;
+    const char *requiredKey;
+    bool inverted;
+} WTCGateSpec;
+
+static const WTCGateSpec WTCGateSpecs[] = {
+    { "ONOnlineListViewController", "showsOffline", false, "wOnlineListShowOffline", NULL, false },
+    { "WSUpdatesTrackingPolicy", "trackingEnabled", true, "wUpdatesTrackingEnabled", NULL, false },
+    { "WSUpdatesTrackingPolicy", "pictureHistoryEnabled", true, "wUpdatesProfilePictureHistory", "wUpdatesTrackingEnabled", false },
+    { "WSChatFilterManager", "isEnabled", false, "wChatListFilter", NULL, false },
+    { "WSHiddenChats", "isEnabled", false, "wContactsBlacklist", NULL, false },
+    { "WSKeepDisappearing", "isEnabled", true, "wKeepDisappearingMessages", NULL, false },
+    { "FRFavoritesViewController", "showsPinnedOnly", true, "wFavoritesShowPinnedOnly", NULL, false },
+    { "WSCallButtonHold", "isEnabled", true, "wCallButtonHold", NULL, false },
+    { "WSPolls", "insightsEnabled", true, "wPollsInsights", NULL, false },
+    { "WSPolls", "resultsNonVotersEnabled", true, "wPollsResultsNonVoters", NULL, false },
+    { "WSPolls", "bubbleChipEnabled", true, "wPollsBubbleChip", NULL, false },
+    { "WSPolls", "voteLogEnabled", true, "wPollsVoteLog", NULL, false },
+    { "WSPolls", "formToolsEnabled", true, "wPollsFormTools", NULL, false },
+    { "WSVFolder", "foldersHidden", true, "wMediaVaultHideFolders", NULL, false },
+    { "WSVFile", "vaultShowsAllAccounts", true, "wMediaVaultShowAllAccounts", NULL, false },
+    { "WSVoiceChanger", "callsEnabled", false, "wVoiceChangerCalls", NULL, false },
+    { "WSStatusesBarManager", "isEnabled", true, "wStatusesBarInChatList", NULL, false },
+    { "WSStatusViewersSearch", "isEnabled", true, "wStatusViewersSearch", NULL, false },
+    { "WSStatusHelper", "canMoveToNextStatusFromViewerViewController:", true, "wStatusDisableAutoAdvance", NULL, true },
+    { "WSMediaQuality", "alwaysSendHD", true, "wMediaQualityAlwaysHD", NULL, false },
+    { "WSMediaQuality", "isEnabled", true, "wMediaQuality", NULL, false },
+    { "WSMediaQuality", "wifiOnly", true, "wMediaQualityWiFiOnly", NULL, false },
+};
+
+static IMP WTCGateIMPs[sizeof(WTCGateSpecs) / sizeof(WTCGateSpecs[0])];
+
+static BOOL WTCGateEvaluate(const WTCGateSpec *spec) {
+    if (spec == NULL || spec->key == NULL) {
+        return NO;
+    }
+    NSString *key = [NSString stringWithUTF8String:spec->key];
+    BOOL value = WTCReadSavedBool(key);
+    if (value && spec->requiredKey != NULL) {
+        value = WTCReadSavedBool([NSString stringWithUTF8String:spec->requiredKey]);
+    }
+    return spec->inverted ? !value : value;
+}
+
+static void WTCInstallGateHooks(void) {
+    const size_t count = sizeof(WTCGateSpecs) / sizeof(WTCGateSpecs[0]);
+    for (size_t index = 0; index < count; index++) {
+        const WTCGateSpec *spec = &WTCGateSpecs[index];
+        Class cls = objc_getClass(spec->className);
+        if (cls == Nil) {
+            continue;
+        }
+        SEL selector = sel_registerName(spec->selectorName);
+        Method method = spec->classMethod
+            ? class_getClassMethod(cls, selector)
+            : class_getInstanceMethod(cls, selector);
+        if (method == NULL) {
+            continue;
+        }
+        if (method_getImplementation(method) == WTCGateIMPs[index]) {
+            continue;
+        }
+        IMP imp = imp_implementationWithBlock(^BOOL(id self, SEL command) {
+            (void)self;
+            (void)command;
+            return WTCGateEvaluate(spec);
+        });
+        if (imp == NULL) {
+            continue;
+        }
+        WTCGateIMPs[index] = imp;
+        method_setImplementation(method, imp);
+    }
+}
+
+static BOOL WTCOnlineAxisEnabled(id self, SEL command, BOOL axis) {
+    (void)self;
+    (void)command;
+    return WTCReadSavedBool(axis ? @"wOnlineHistoryEnabled" : @"wOnlineAlertsEnabled");
+}
+
+static BOOL WTCListContainsUserID(const char *listSelectorName, id jid) {
+    if (listSelectorName == NULL || jid == nil) {
+        return NO;
+    }
+    Class providerCls = objc_getClass("WSUsersListProvider");
+    if (providerCls == Nil) {
+        return NO;
+    }
+    SEL sharedSelector = sel_registerName("shared");
+    if (class_getClassMethod(providerCls, sharedSelector) == NULL) {
+        return NO;
+    }
+    id provider = ((id (*)(id, SEL))objc_msgSend)((id)providerCls, sharedSelector);
+    if (provider == nil) {
+        return NO;
+    }
+    id list = ((id (*)(id, SEL))objc_msgSend)(provider, sel_registerName(listSelectorName));
+    if (list == nil) {
+        return NO;
+    }
+    return ((BOOL (*)(id, SEL, id))objc_msgSend)(list, sel_registerName("containsUserID:"), jid);
+}
+
+static BOOL WTCReceiptsEnabledForJID(id jid, NSString *disableKey, const char *includedList, const char *excludedList) {
+    if (WTCReadSavedBool(disableKey)) {
+        return WTCListContainsUserID(includedList, jid);
+    }
+    return !WTCListContainsUserID(excludedList, jid);
+}
+
+static BOOL WTCReadReceiptsEnabledForJID(id self, SEL command, id jid) {
+    (void)self;
+    (void)command;
+    return WTCReceiptsEnabledForJID(jid, @"wDisableReadReceipts", "rrIncludedList", "rrExcludedList");
+}
+
+static BOOL WTCDeliveryReceiptsEnabledForJID(id self, SEL command, id jid) {
+    (void)self;
+    (void)command;
+    return WTCReceiptsEnabledForJID(jid, @"wDisableDeliveryReceipts", "drIncludedList", "drExcludedList");
+}
+
+static BOOL WTCTypingIndicatorEnabledForJID(id self, SEL command, id jid) {
+    (void)self;
+    (void)command;
+    return WTCReceiptsEnabledForJID(jid, @"wDisableTyping", "typingIncludedList", "typingExcludedList");
+}
+
+static BOOL WTCRecordingIndicatorEnabledForJID(id self, SEL command, id jid) {
+    (void)self;
+    (void)command;
+    return WTCReceiptsEnabledForJID(jid, @"wDisableRecording", "recordingIncludedList", "recordingExcludedList");
+}
+
 static void WTCSetHiddenJIDsProvider(id self, SEL command, id provider) {
     (void)self;
     (void)command;
@@ -458,6 +597,11 @@ static const WTCHookSpec WTCHookSpecs[] = {
     { "WSHiddenChatsPredicates", "hiddenChatJIDs", true, (IMP)WTCHiddenChatJIDs, NULL },
     { "WSHiddenChatsPredicates", "hiddenStatusChatsFilterPredicate", true, (IMP)WTCHiddenStatusChatsFilterPredicate, NULL },
     { "WSHiddenChatsPredicates", "setHiddenJIDsProvider:", true, (IMP)WTCSetHiddenJIDsProvider, NULL },
+    { "ONEventPolicy", "axisEnabled:", true, (IMP)WTCOnlineAxisEnabled, NULL },
+    { "WSReceiptsHelper", "readReceiptsEnabledForJID:", true, (IMP)WTCReadReceiptsEnabledForJID, NULL },
+    { "WSReceiptsHelper", "deliveryReceiptsEnabledForJID:", true, (IMP)WTCDeliveryReceiptsEnabledForJID, NULL },
+    { "WSReceiptsHelper", "typingIndicatorEnabledForJID:", true, (IMP)WTCTypingIndicatorEnabledForJID, NULL },
+    { "WSReceiptsHelper", "recordingIndicatorEnabledForJID:", true, (IMP)WTCRecordingIndicatorEnabledForJID, NULL },
     { "WSContentHost", "contentIsLicensed", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "publishedLicensed", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "integrityOK", false, (IMP)WTCReturnYes, NULL },
@@ -552,6 +696,8 @@ static void WTCTryInstallHooks(unsigned attempt) {
     } else {
         missingCount++;
     }
+
+    WTCInstallGateHooks();
 
     if (newlyInstalledCount > 0) {
         WTCHooksInstalled = true;
