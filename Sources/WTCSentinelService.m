@@ -206,7 +206,7 @@ static void *WTCExceptionHandlerThread(void *argument) {
                             replyCode = KERN_SUCCESS;
                         }
                     }
-                } else if (haveDebugState && (debugState.__bcr[0] & 1u) != 0 && debugState.__bvr[0] == pc) {
+                } else if (haveDebugState && (((debugState.__bcr[0] & 1u) != 0 && debugState.__bvr[0] == pc) || pc == state.__lr)) {
                     // Returned from the Sentinel helper; restore slot 0 to the
                     // helper entry for the next call and let the caller continue.
                     debugState.__bvr[0] = helper;
