@@ -193,19 +193,33 @@ static void WTCGoogleInstallFamily(id self, SEL command, id family, id variants,
     }
 
     NSString *familyName = [family isKindOfClass:[NSString class]]
-        ? family
-        : [family isKindOfClass:[NSDictionary class]] ? family[@"family"] : nil;
-    NSArray *variantList = [variants isKindOfClass:[NSArray class]] ? variants : @[];
-    if (familyName.length == 0) {
+        ? [family copy]
+        : [family isKindOfClass:[NSDictionary class]] ? [family[@"family"] copy] : nil;
+    if (![familyName isKindOfClass:[NSString class]] || familyName.length == 0) {
         ((void (*)(id, SEL, id, id, id, id))original)(self, command, family, variants, progress, completion);
         return;
     }
 
+    // The blocks below outlive this call, so every argument they use must be
+    // captured explicitly. Only __strong object captures are retained by the
+    // compiler; IMPs, SELs and arrays referenced through variables would
+    // otherwise dangle once this frame returns.
+    NSArray *variantList = [variants isKindOfClass:[NSArray class]] && [(NSArray *)variants count] > 0
+        ? [variants copy]
+        : @[ @"regular" ];
+    id familyArgument = family;
+    id variantsArgument = variants;
+    id progressArgument = progress;
+    id completionArgument = completion;
+    id target = self;
+    IMP originalIMP = original;
+    SEL commandSelector = command;
+
     // Give the server a chance first; only replace it when it yields no files.
     void (^completionBlock)(id, id) = ^(id files, id error) {
         if (files != nil) {
-            if (completion != NULL) {
-                ((void (*)(id, id))completion)(files, error);
+            if (completionArgument != NULL) {
+                ((void (*)(id, id))completionArgument)(files, error);
             }
             return;
         }
@@ -223,20 +237,22 @@ static void WTCGoogleInstallFamily(id self, SEL command, id family, id variants,
             }
             if (variantURLs.count == 0) {
                 NSLog(@"[WatusiCrack] Google Fonts stylesheet had no usable faces for %@", familyName);
-                if (completion != NULL) {
-                    ((void (*)(id, id))completion)(nil, error);
+                if (completionArgument != NULL) {
+                    ((void (*)(id, id))completionArgument)(nil, error);
                 }
                 return;
             }
             WTCGoogleDownloadFiles(session, familyName, variantURLs, ^(NSDictionary *files, NSError *downloadError) {
+                [session finishTasksAndInvalidate];
                 if (files == nil) {
-                    if (completion != NULL) {
-                        ((void (*)(id, id))completion)(nil, downloadError ?: error);
+                    NSLog(@"[WatusiCrack] Google Fonts download failed for %@: %@", familyName, downloadError ?: error);
+                    if (completionArgument != NULL) {
+                        ((void (*)(id, id))completionArgument)(nil, downloadError ?: error);
                     }
                     return;
                 }
                 NSLog(@"[WatusiCrack] Downloaded %lu Google Font file(s) for %@", (unsigned long)files.count, familyName);
-                ((void (*)(id, SEL, id, id, id, id, id))original)(self, command, family, variants, files, progress, completion);
+                ((void (*)(id, SEL, id, id, id, id, id))originalIMP)(target, commandSelector, familyArgument, variantsArgument, files, progressArgument, completionArgument);
             });
         });
     };
