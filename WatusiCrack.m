@@ -375,6 +375,27 @@ static BOOL WTCOnlineAxisEnabled(id self, SEL command, BOOL axis) {
     return WTCReadSavedBool(axis ? @"wOnlineHistoryEnabled" : @"wOnlineAlertsEnabled");
 }
 
+static BOOL WTCHidesWAStatusesRow(id self, SEL command) {
+    (void)command;
+    Class saverCls = objc_getClass("WSSettingsSaver");
+    id value = nil;
+    if (saverCls != Nil) {
+        SEL sharedSelector = sel_registerName("sharedInstance");
+        if (class_getClassMethod(saverCls, sharedSelector) != NULL) {
+            id saver = ((id (*)(id, SEL))objc_msgSend)((id)saverCls, sharedSelector);
+            if (saver != nil) {
+                value = ((id (*)(id, SEL, id))objc_msgSend)(saver,
+                    sel_registerName("objectForKey:"),
+                    (id)@"wStatusesBarHideWAStatuses");
+            }
+        }
+    }
+    if (value == nil) {
+        return ((BOOL (*)(id, SEL))objc_msgSend)(self, sel_registerName("isEnabled"));
+    }
+    return ((BOOL (*)(id, SEL))objc_msgSend)(value, sel_registerName("boolValue"));
+}
+
 static BOOL WTCListContainsUserID(const char *listSelectorName, id jid) {
     if (listSelectorName == NULL || jid == nil) {
         return NO;
@@ -598,6 +619,11 @@ static const WTCHookSpec WTCHookSpecs[] = {
     { "WSHiddenChatsPredicates", "hiddenStatusChatsFilterPredicate", true, (IMP)WTCHiddenStatusChatsFilterPredicate, NULL },
     { "WSHiddenChatsPredicates", "setHiddenJIDsProvider:", true, (IMP)WTCSetHiddenJIDsProvider, NULL },
     { "ONEventPolicy", "axisEnabled:", true, (IMP)WTCOnlineAxisEnabled, NULL },
+    { "WSStatusesBarManager", "hidesWAStatusesRow", true, (IMP)WTCHidesWAStatusesRow, NULL },
+    { "WSDirectUpdateHost", "directUpdateIsAvailable", false, (IMP)WTCReturnYes, NULL },
+    { "WSThemesHomeViewController", "isAvailable", true, (IMP)WTCReturnYes, NULL },
+    { "WSStudioHomeViewController", "isAvailable", true, (IMP)WTCReturnYes, NULL },
+    { "WSStickerGalleryViewController", "isAvailable", true, (IMP)WTCReturnYes, NULL },
     { "WSReceiptsHelper", "readReceiptsEnabledForJID:", true, (IMP)WTCReadReceiptsEnabledForJID, NULL },
     { "WSReceiptsHelper", "deliveryReceiptsEnabledForJID:", true, (IMP)WTCDeliveryReceiptsEnabledForJID, NULL },
     { "WSReceiptsHelper", "typingIndicatorEnabledForJID:", true, (IMP)WTCTypingIndicatorEnabledForJID, NULL },
