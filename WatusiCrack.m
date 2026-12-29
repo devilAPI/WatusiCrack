@@ -196,6 +196,35 @@ static long long WTCReturnZeroLongLong(id self, SEL command) {
     return 0;
 }
 
+static BOOL WTCBoolForKey(id self, SEL command, id key) {
+    (void)command;
+    if (key == nil) {
+        return NO;
+    }
+
+    id saver = self;
+    Class cls = objc_getClass("WSSettingsSaver");
+    if (cls != Nil) {
+        SEL sharedSelector = sel_registerName("sharedInstance");
+        if (class_getClassMethod(cls, sharedSelector) != NULL) {
+            id shared = ((id (*)(id, SEL))objc_msgSend)((id)cls, sharedSelector);
+            if (shared != nil) {
+                saver = shared;
+            }
+        }
+    }
+    if (saver == nil) {
+        return NO;
+    }
+
+    SEL objectSelector = sel_registerName("objectForKey:");
+    id value = ((id (*)(id, SEL, id))objc_msgSend)(saver, objectSelector, key);
+    if (value == nil) {
+        return NO;
+    }
+    return ((BOOL (*)(id, SEL))objc_msgSend)(value, sel_registerName("boolValue"));
+}
+
 static id WTCSnapshotWithLicense(id self, SEL command, id theme, id selection, BOOL licensed) {
     (void)licensed;
     IMP original = WTCOriginalSnapshot;
@@ -249,6 +278,10 @@ static const WTCHookSpec WTCHookSpecs[] = {
     { "WSFlagsCloudHost", "flagsIsLicensed", false, (IMP)WTCReturnYes, NULL },
     { "WSFlagsCloudHost", "flagsValuesEnabled", false, (IMP)WTCReturnYes, NULL },
     { "WSFlagsStore", "isEnabled", false, (IMP)WTCReturnYes, NULL },
+    { "WSFlagsStore", "isActive", false, (IMP)WTCReturnYes, NULL },
+    { "WSFlagsStore", "isPaused", false, (IMP)WTCReturnNo, NULL },
+    { "WSFlagsStore", "needsRelaunch", false, (IMP)WTCReturnNo, NULL },
+    { "WSSettingsSaver", "boolForKey:", false, (IMP)WTCBoolForKey, NULL },
     { "WSContentHost", "contentIsLicensed", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "publishedLicensed", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "integrityOK", false, (IMP)WTCReturnYes, NULL },
@@ -299,28 +332,29 @@ static void WTCScheduleRetry(unsigned attempt) {
 }
 
 static void WTCTryInstallHooks(unsigned attempt) {
-    if (WTCHooksInstalled) {
-        return;
-    }
-
     const size_t specCount = sizeof(WTCHookSpecs) / sizeof(WTCHookSpecs[0]);
-    bool installedAny = false;
+    size_t resolvedCount = 0;
+    size_t missingCount = 0;
+    size_t newlyInstalledCount = 0;
 
     for (size_t index = 0; index < specCount; index++) {
         Class cls = Nil;
         Method method = NULL;
         if (!WTCResolveHookSpec(&WTCHookSpecs[index], &cls, &method)) {
+            missingCount++;
             continue;
         }
+        resolvedCount++;
         IMP current = method_getImplementation(method);
         IMP *original = WTCHookSpecs[index].original;
+        if (current == WTCHookSpecs[index].replacement) {
+            continue;
+        }
         if (original != NULL && *original == NULL) {
             *original = current;
         }
-        if (current != WTCHookSpecs[index].replacement) {
-            method_setImplementation(method, WTCHookSpecs[index].replacement);
-        }
-        installedAny = true;
+        method_setImplementation(method, WTCHookSpecs[index].replacement);
+        newlyInstalledCount++;
     }
 
     Class flagsClass = objc_getClass("WSFlagsStore");
@@ -329,28 +363,35 @@ static void WTCTryInstallHooks(unsigned attempt) {
         Method method = class_getInstanceMethod(flagsClass, selector);
         WTCFlagsLayout layout;
         if (method != NULL && WTCFlagsLayoutForClass(flagsClass, &layout)) {
+            resolvedCount++;
             IMP current = method_getImplementation(method);
-            WTCOriginalLicenceStateChanged = current;
             if (current != (IMP)WTCLicenceStateChanged) {
+                WTCOriginalLicenceStateChanged = current;
                 method_setImplementation(method, (IMP)WTCLicenceStateChanged);
+                newlyInstalledCount++;
             }
-            installedAny = true;
+        } else {
+            missingCount++;
         }
+    } else {
+        missingCount++;
     }
 
-    if (!installedAny) {
+    if (newlyInstalledCount > 0) {
+        WTCHooksInstalled = true;
+        WTCApplyFlagsState();
+        NSLog(@"[WatusiCrack] Installed %zu runtime hooks (%zu missing)", newlyInstalledCount, missingCount);
+    }
+
+    if (missingCount > 0) {
         if (attempt < 80) {
             WTCScheduleRetry(attempt + 1);
         } else if (!WTCLoggedFailure) {
             WTCLoggedFailure = true;
-            NSLog(@"[WatusiCrack] Watusi classes or methods not found; hooks skipped");
+            NSLog(@"[WatusiCrack] %zu hooks could not be resolved after %zu attempts (%zu/%zu resolved)",
+                  missingCount, (size_t)attempt + 1, resolvedCount, specCount + 1);
         }
-        return;
     }
-
-    WTCHooksInstalled = true;
-    WTCApplyFlagsState();
-    NSLog(@"[WatusiCrack] Installed runtime license hooks");
 }
 
 static void WTCImageAdded(const struct mach_header *header, intptr_t slide) {
