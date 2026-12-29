@@ -312,12 +312,56 @@ static void WTCStoryDiagDisplay(id self, SEL command, id indexPath) {
         WTCIntegerOf(self, "openingStatusViewer") != 0);
 }
 
+static void WTCLogDecryptedViewerClassName(void) {
+    uintptr_t base = 0;
+    uint32_t imageCount = _dyld_image_count();
+    for (uint32_t index = 0; index < imageCount; index++) {
+        const char *name = _dyld_get_image_name(index);
+        const char *last = name != NULL ? strrchr(name, '/') : NULL;
+        if (name != NULL && strcmp(last != NULL ? last + 1 : name, "Watusi.dylib") == 0) {
+            base = (uintptr_t)_dyld_get_image_header(index);
+            break;
+        }
+    }
+    if (base == 0) {
+        return;
+    }
+    typedef uint64_t (*WTCHelperFn)(uint64_t seed);
+    WTCHelperFn helper = (WTCHelperFn)(base + 0x45259cu);
+    const uint8_t *encrypted = (const uint8_t *)(base + 0xd82f80u);
+    const uint64_t seedBase = 0x1be4d23f1645d528ull;
+
+    uint32_t helperFlagBefore = *(volatile uint32_t *)(base + 0x110459cu);
+    uint8_t plaintext[29];
+    memset(plaintext, 0, sizeof(plaintext));
+    uint64_t outputs[4] = {0, 0, 0, 0};
+    for (int round = 0; round < 4; round++) {
+        outputs[round] = helper(seedBase | (uint64_t)round);
+    }
+    for (int index = 0; index < 28; index++) {
+        uint64_t output = outputs[index / 8];
+        int shift = (index % 8) * 8;
+        uint8_t keyByte = (uint8_t)(output >> shift);
+        plaintext[index] = (uint8_t)(encrypted[index] ^ keyByte);
+    }
+    uint32_t helperFlagAfter = *(volatile uint32_t *)(base + 0x110459cu);
+    WTCLogStoryDiag(@"decrypt: helper outputs %016llx %016llx %016llx %016llx flag %u->%u",
+        (unsigned long long)outputs[0], (unsigned long long)outputs[1],
+        (unsigned long long)outputs[2], (unsigned long long)outputs[3],
+        helperFlagBefore, helperFlagAfter);
+    WTCLogStoryDiag(@"decrypt: plaintext='%s' (expected 'WAStatusViewerViewController')", (const char *)plaintext);
+    Class resolved = NSClassFromString([NSString stringWithUTF8String:(const char *)plaintext]);
+    WTCLogStoryDiag(@"decrypt: NSClassFromString -> %p (real class %p)", (void *)resolved,
+        (void *)NSClassFromString(@"WAStatusViewerViewController"));
+}
+
 static void WTCStoryDiagPresent(id self, SEL command, id initialStatusInfo, id statusInfoItems) {
     WTCLogStoryDiag(@"presentStatusViewer initial=%@ items=%lu",
         initialStatusInfo != nil ? NSStringFromClass([initialStatusInfo class]) : @"(nil)",
         statusInfoItems != nil ? (unsigned long)[statusInfoItems count] : (unsigned long)0);
     WTCLogViewerClassState();
     WTCLogViewerInitImplementation();
+    WTCLogDecryptedViewerClassName();
     WTCLogSentinelState();
     if (WTCOrigPresent != NULL) {
         ((void (*)(id, SEL, id, id))WTCOrigPresent)(self, command, initialStatusInfo, statusInfoItems);
