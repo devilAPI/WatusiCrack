@@ -4,7 +4,7 @@
 
 Dylib-only runtime bypass for **Watusi 1.0 through current Watusi 2.x** running inside WhatsApp (`net.whatsapp.WhatsApp`), including non-jailbroken iOS 26 / LiveContainer setups.
 
-- **Version:** 2.0.2
+- **Version:** 2.0.3
 - **Target:** Watusi 1.0+ / WhatsApp, arm64
 - **Minimum iOS:** 15.5
 - **Install name:** `@executable_path/WatusiCrack.dylib`
@@ -66,7 +66,7 @@ IOS_SDK=/path/to/iPhoneOS.sdk LDID=/path/to/ldid ./build.sh
 Package the `.deb` files:
 
 ```sh
-./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.0.2
+./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.0.3
 ```
 
 ## CI
