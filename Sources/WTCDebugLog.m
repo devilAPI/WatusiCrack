@@ -1,56 +1,37 @@
 #import <Foundation/Foundation.h>
-#import <dispatch/dispatch.h>
 #import <stdarg.h>
+#import <string.h>
+#import <stdlib.h>
+#import <unistd.h>
+#import <fcntl.h>
+#import <pthread.h>
 
 #import "WTCDebugLog.h"
 
-static dispatch_queue_t WTCDiagQueue(void) {
-    static dispatch_queue_t queue = NULL;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        queue = dispatch_queue_create("com.devilapi.watusicrack.diag", DISPATCH_QUEUE_SERIAL);
-    });
-    return queue;
-}
+// Deliberately dependency-free: no dispatch blocks, no Objective-C captures and
+// no NSFileHandle. A failing diagnostic must never take the app down, which is
+// what happened when a block-based writer sent a bad selector on a worker queue.
+// The log is appended with POSIX write(2) under a mutex.
 
-static NSString *WTCDiagPath(void) {
-    static NSString *path = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSArray *directories = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-        NSString *documents = directories.firstObject;
-        if (documents != nil) {
-            path = [documents stringByAppendingPathComponent:@"WatusiCrack.log"];
-        }
-    });
-    return path;
-}
+static pthread_mutex_t WTCDiagLock = PTHREAD_MUTEX_INITIALIZER;
+static char *WTCDiagFilePath = NULL;
 
-static void WTCDiagWrite(NSString *line) {
-    NSString *path = WTCDiagPath();
-    NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
-    if (path == nil || data == nil) {
+static void WTCDiagPreparePath(void) {
+    if (WTCDiagFilePath != NULL) {
         return;
     }
-
-    NSFileManager *manager = [NSFileManager defaultManager];
-    if (![manager fileExistsAtPath:path]) {
-        [manager createFileAtPath:path contents:data attributes:nil];
+    NSArray *directories = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    if (directories.count == 0) {
         return;
     }
-
-    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
-    if (handle == nil) {
+    NSString *path = [directories[0] stringByAppendingPathComponent:@"WatusiCrack.log"];
+    if (path.length == 0) {
         return;
     }
-    @try {
-        [handle seekToEndOfFile];
-        [handle writeData:data];
-        [handle synchronizeFile];
-    } @catch (NSException *exception) {
-        NSLog(@"[WatusiCrackDiag] write failed: %@", exception);
+    const char *fileSystemPath = [path fileSystemRepresentation];
+    if (fileSystemPath != NULL) {
+        WTCDiagFilePath = strdup(fileSystemPath);
     }
-    [handle closeFile];
 }
 
 void WTCDiagLog(NSString *format, ...) {
@@ -59,30 +40,36 @@ void WTCDiagLog(NSString *format, ...) {
     NSString *message = [[NSString alloc] initWithFormat:format arguments:arguments];
     va_end(arguments);
 
+    if (message == nil) {
+        return;
+    }
     NSLog(@"[WatusiCrackDiag] %@", message);
 
-    NSString *line = [NSString stringWithFormat:@"%@  %@\n", [NSDate date].description, message];
-    dispatch_async(WTCDiagQueue(), ^{
-        WTCDiagWrite(line);
-    });
+    WTCDiagPreparePath();
+    if (WTCDiagFilePath == NULL) {
+        return;
+    }
 
-    // Some hosts cache Documents aggressively; re-sync the file periodically
-    // while diagnostics are active so the contents are visible in Files.
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, WTCDiagQueue());
-        if (timer == NULL) {
-            return;
-        }
-        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), 10 * NSEC_PER_SEC, NSEC_PER_SEC);
-        dispatch_source_set_event_handler(timer, ^{
-            NSString *path = WTCDiagPath();
-            NSFileHandle *handle = path != nil ? [NSFileHandle fileHandleForUpdatingAtPath:path] : nil;
-            if (handle != nil) {
-                [handle synchronizeFile];
-                [handle closeFile];
+    NSString *line = [NSString stringWithFormat:@"%@  %@\n", [NSDate date].description, message];
+    const char *utf8 = [line UTF8String];
+    if (utf8 == NULL) {
+        return;
+    }
+    size_t remaining = strlen(utf8);
+    const char *cursor = utf8;
+
+    pthread_mutex_lock(&WTCDiagLock);
+    int descriptor = open(WTCDiagFilePath, O_WRONLY | O_APPEND | O_CREAT, 0644);
+    if (descriptor >= 0) {
+        while (remaining > 0) {
+            ssize_t written = write(descriptor, cursor, remaining);
+            if (written <= 0) {
+                break;
             }
-        });
-        dispatch_resume(timer);
-    });
+            cursor += written;
+            remaining -= (size_t)written;
+        }
+        close(descriptor);
+    }
+    pthread_mutex_unlock(&WTCDiagLock);
 }
