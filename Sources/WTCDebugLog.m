@@ -50,7 +50,11 @@ void WTCDiagLog(NSString *format, ...) {
         return;
     }
 
-    NSString *line = [NSString stringWithFormat:@"%@  %@\n", [NSDate date].description, message];
+    // Concatenate rather than format: the caller's arguments have already been
+    // expanded once, and re-formatting them here would interpret stray "%"
+    // sequences a second time.
+    NSString *line = [[[NSDate date].description stringByAppendingString:@"  "] stringByAppendingString:message];
+    line = [line stringByAppendingString:@"\n"];
     const char *utf8 = [line UTF8String];
     if (utf8 == NULL) {
         return;
