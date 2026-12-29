@@ -27,10 +27,16 @@ Instead, `WTCSentinelService` uses ARM64 debug registers:
 1. A Mach exception handler and watcher thread are started at load.
 2. Hardware breakpoint slot 0 traps every call to the Sentinel helper (`Watusi.dylib + 0x45259c`).
 3. The helper is emulated as returning `0` and the caller's full transform runs normally, preserving register side effects.
-4. Hardware breakpoint slots 1–3 are armed on all guard compares for that call site; at each compare trap the flags are forced to pass and execution continues after the compare.
-5. No executable page is ever modified.
+4. The real helper executes normally (it also generates keystream data used to decrypt strings/class names); a temporary return-address breakpoint restores the helper breakpoint when it returns.
+5. Hardware breakpoint slots 1–3 are armed on all guard compares for that call site; at each compare trap the flags are forced to pass and execution continues after the compare.
+6. No executable page is ever modified.
 
-The bypass table in `Sources/WTCSentinelBypass.h` covers all 647 Sentinel call sites and 698 guard compares for the Watusi 2.0 sideload variant (`0xf942d508`). Other builds continue to use the Objective-C runtime hooks.
+The bypass table in `Sources/WTCSentinelBypass.h` covers both official Watusi 2.0 layouts:
+
+- Sideload/LiveContainer variant (`0xf942d508`): 647 call sites, 698 guard compares
+- Jailbreak variant (`0xf9453908`): 649 call sites, 707 guard compares
+
+Other builds continue to use the Objective-C runtime hooks.
 
 ## Download
 

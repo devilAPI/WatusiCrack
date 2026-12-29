@@ -44,6 +44,8 @@ typedef struct {
 
 static mach_port_t WTCExceptionPort = MACH_PORT_NULL;
 static uintptr_t WTCWatusiBase = 0;
+static const WTCSentinelBypassEntry *WTCSentinelEntries = NULL;
+static uint32_t WTCSentinelEntryCount = 0;
 static volatile bool WTCBreakpointRunning = false;
 static volatile bool WTCWatcherStarted = false;
 
@@ -68,26 +70,25 @@ static uintptr_t WTCFindWatusiBase(void) {
 
 static const WTCSentinelBypassEntry *WTCSentinelBypassLookup(uint32_t lrOffset) {
     size_t low = 0;
-    size_t high = sizeof(WTCSentinelBypassEntries) / sizeof(WTCSentinelBypassEntries[0]);
+    size_t high = WTCSentinelEntryCount;
     while (low < high) {
         size_t mid = low + ((high - low) >> 1);
-        uint32_t value = WTCSentinelBypassEntries[mid].lrOffset;
+        uint32_t value = WTCSentinelEntries[mid].lrOffset;
         if (value < lrOffset) {
             low = mid + 1;
         } else {
             high = mid;
         }
     }
-    if (low < sizeof(WTCSentinelBypassEntries) / sizeof(WTCSentinelBypassEntries[0]) &&
-        WTCSentinelBypassEntries[low].lrOffset == lrOffset) {
-        return &WTCSentinelBypassEntries[low];
+    if (low < WTCSentinelEntryCount && WTCSentinelEntries[low].lrOffset == lrOffset) {
+        return &WTCSentinelEntries[low];
     }
     return NULL;
 }
 
 static const WTCSentinelBypassEntry *WTCSentinelBypassEntryForCompare(uint32_t compareOffset) {
-    for (size_t entryIndex = 0; entryIndex < WTCSentinelBypassCount; entryIndex++) {
-        const WTCSentinelBypassEntry *entry = &WTCSentinelBypassEntries[entryIndex];
+    for (uint32_t entryIndex = 0; entryIndex < WTCSentinelEntryCount; entryIndex++) {
+        const WTCSentinelBypassEntry *entry = &WTCSentinelEntries[entryIndex];
         for (uint32_t index = 0; index < entry->compareCount && index < 4; index++) {
             if (entry->compareOffset[index] == compareOffset) {
                 return entry;
@@ -334,7 +335,18 @@ static void *WTCBreakpointWatcherThread(void *argument) {
             uintptr_t base = WTCFindWatusiBase();
             if (base != 0) {
                 uint32_t variant = *(volatile uint32_t *)(base + WTC_SENTINEL_VARIANT_OFFSET);
+                const WTCSentinelBypassEntry *entries = NULL;
+                uint32_t count = 0;
                 if (variant == WTC_SENTINEL_VARIANT_SIDELOAD) {
+                    entries = WTCSentinelBypassSideloadEntries;
+                    count = WTCSentinelBypassSideloadCount;
+                } else if (variant == WTC_SENTINEL_VARIANT_JB) {
+                    entries = WTCSentinelBypassJBEntries;
+                    count = WTCSentinelBypassJBCount;
+                }
+                if (entries != NULL && count > 0) {
+                    WTCSentinelEntries = entries;
+                    WTCSentinelEntryCount = count;
                     WTCWatusiBase = base;
                     WTCBreakpointRunning = true;
                 }
