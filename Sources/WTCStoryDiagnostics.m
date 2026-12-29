@@ -9,7 +9,10 @@
 
 // Temporary story-viewer diagnostics: swizzles the WSStatusesBarManager /
 // WSStatusManager story chain with pass-through logging hooks so the point of
-// failure can be identified from a device log or Documents/WatusiCrackDiag.log.
+// failure can be identified without any debugger. The report is copied to the
+// clipboard ~2.5s after the last diagnostic event and also written to
+// LiveContainer's Documents root (visible in the Files app) plus the app's
+// own Documents directory.
 
 static IMP WTCOrigDidTap = NULL;
 static IMP WTCOrigDisplay = NULL;
@@ -20,7 +23,69 @@ static IMP WTCOrigCellTap = NULL;
 static IMP WTCOrigBarTap = NULL;
 static bool WTCStoryDiagInstalled = false;
 
-static NSString *WTCLogPath(void) {
+static NSMutableString *WTCReport = nil;
+static dispatch_source_t WTCFlushTimer = NULL;
+
+static void WTCFlushReport(void) {
+    if (WTCReport == nil || WTCReport.length == 0) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (WTCReport == nil || WTCReport.length == 0) {
+            return;
+        }
+        id pasteboard = ((id (*)(id, SEL))objc_msgSend)((id)NSClassFromString(@"UIPasteboard"),
+            sel_registerName("generalPasteboard"));
+        if (pasteboard != nil) {
+            NSString *report = [NSString stringWithString:WTCReport];
+            ((void (*)(id, SEL, id))objc_msgSend)(pasteboard, sel_registerName("setString:"), report);
+        }
+    });
+}
+
+static void WTCWriteFile(NSString *path, NSString *line) {
+    if (path == nil) {
+        return;
+    }
+    @try {
+        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (handle == nil) {
+            [line writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+            return;
+        }
+        [handle seekToEndOfFile];
+        NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+        if (data != nil) {
+            [handle writeData:data];
+        }
+        [handle closeFile];
+        NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
+        if ([attributes fileSize] > 512 * 1024) {
+            [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+        }
+    } @catch (NSException *exception) {
+        NSLog(@"[WatusiCrackDiag] file write failed: %@", exception);
+    }
+}
+
+static NSString *WTCContainerDocumentsPath(void) {
+    static NSString *path = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bundlePath = [NSBundle mainBundle].bundlePath;
+        if (bundlePath == nil) {
+            return;
+        }
+        NSRange range = [bundlePath rangeOfString:@"/Documents/Applications/"];
+        if (range.location != NSNotFound) {
+            path = [[bundlePath substringToIndex:range.location + [@"Documents" length]]
+                stringByAppendingPathComponent:@"WatusiCrackDiag.log"];
+        }
+    });
+    return path;
+}
+
+static NSString *WTCAppDocumentsPath(void) {
     static NSString *path = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -43,26 +108,29 @@ void WTCLogStoryDiag(NSString *format, ...) {
         [NSDate dateWithTimeIntervalSinceNow:0].description, message];
     NSLog(@"[WatusiCrackDiag] %@", message);
 
-    NSString *path = WTCLogPath();
-    if (path == nil) {
-        return;
+    if (WTCReport == nil) {
+        WTCReport = [NSMutableString new];
     }
-    @try {
-        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
-        if (handle == nil) {
-            [line writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-            return;
-        }
-        [handle seekToEndOfFile];
-        [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-        [handle closeFile];
-        NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
-        if ([attributes fileSize] > 512 * 1024) {
-            [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
-        }
-    } @catch (NSException *exception) {
-        NSLog(@"[WatusiCrackDiag] log write failed: %@", exception);
+    if (WTCReport.length > 64 * 1024) {
+        [WTCReport deleteCharactersInRange:NSMakeRange(0, WTCReport.length / 2)];
     }
+    [WTCReport appendString:line];
+
+    WTCWriteFile(WTCAppDocumentsPath(), line);
+    WTCWriteFile(WTCContainerDocumentsPath(), line);
+
+    // Debounced flush: copy the accumulated report to the clipboard 2.5s
+    // after the most recent diagnostic event.
+    if (WTCFlushTimer == NULL) {
+        WTCFlushTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_event_handler(WTCFlushTimer, ^{
+            WTCFlushReport();
+        });
+        dispatch_resume(WTCFlushTimer);
+    }
+    dispatch_source_set_timer(WTCFlushTimer,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2500 * NSEC_PER_MSEC)),
+        DISPATCH_TIME_FOREVER, 0);
 }
 
 static id WTCClassInstance(NSString *className, NSString *selectorName) {
@@ -89,7 +157,8 @@ static void WTCLogSentinelState(void) {
     uint32_t imageCount = _dyld_image_count();
     for (uint32_t index = 0; index < imageCount; index++) {
         const char *name = _dyld_get_image_name(index);
-        if (name != NULL && strcmp(strrchr(name, '/') ? strrchr(name, '/') + 1 : name, "Watusi.dylib") == 0) {
+        const char *last = name != NULL ? strrchr(name, '/') : NULL;
+        if (name != NULL && strcmp(last != NULL ? last + 1 : name, "Watusi.dylib") == 0) {
             base = (uintptr_t)_dyld_get_image_header(index);
             break;
         }
@@ -99,8 +168,14 @@ static void WTCLogSentinelState(void) {
         return;
     }
     uint32_t variant = *(volatile uint32_t *)(base + 0x4525c0u);
-    uint32_t flag = *(volatile uint32_t *)(base + 0x110459cu);
-    WTCLogStoryDiag(@"sentinel: base=%p variant=0x%08x helperFlag=%u", (void *)base, variant, flag);
+    uint32_t helperFlag = *(volatile uint32_t *)(base + 0x110459cu);
+    const uint8_t *state = (const uint8_t *)(base + 0x11045a8u);
+    NSMutableString *hex = [NSMutableString new];
+    for (int index = 0; index < 16; index++) {
+        [hex appendFormat:@"%02x", state[index]];
+    }
+    WTCLogStoryDiag(@"sentinel: base=%p variant=0x%08x helperFlag=%u state=%@",
+        (void *)base, variant, helperFlag, hex);
 }
 
 static void WTCLogViewerClassState(void) {
@@ -143,7 +218,7 @@ static void WTCStoryDiagDidTap(id self, SEL command, id identifier, id sourceVie
         : nil;
     if (indexPath == nil) {
         id map = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("indexPathsByIdentifier"));
-        WTCLogStoryDiag(@"didTap indexPath=NIL map=%@ mapCount=%lu", map,
+        WTCLogStoryDiag(@"didTap indexPath=NIL mapCount=%lu",
             map != nil ? (unsigned long)[map count] : (unsigned long)0);
     } else {
         NSInteger section = WTCIntegerOf(indexPath, "section");
@@ -233,27 +308,23 @@ static void WTCTryInstallStoryDiagnostics(void) {
     if (WTCStoryDiagInstalled) {
         return;
     }
-    bool ok = true;
-    ok &= WTCSwizzleInstanceMethod("WSStatusesBarItemViewCell", "didTapPhoto", (IMP)WTCStoryDiagCellTap, &WTCOrigCellTap);
-    ok &= WTCSwizzleInstanceMethod("WSStatusesBarView", "statusesBarItemCellDidTapPhoto:", (IMP)WTCStoryDiagBarTap, &WTCOrigBarTap);
-    ok &= WTCSwizzleInstanceMethod("WSStatusesBarManager", "didTapStatusBarItemWithIdentifier:sourceView:", (IMP)WTCStoryDiagDidTap, &WTCOrigDidTap);
-    ok &= WTCSwizzleInstanceMethod("WSStatusesBarManager", "displayStatusViewerControllerAtIndexPath:", (IMP)WTCStoryDiagDisplay, &WTCOrigDisplay);
-    ok &= WTCSwizzleInstanceMethod("WSStatusesBarManager", "presentStatusViewerWithInitialStatusInfo:statusInfoItems:", (IMP)WTCStoryDiagPresent, &WTCOrigPresent);
-    ok &= WTCSwizzleInstanceMethod("WSStatusManager", "statusInfoModelForInfo:", (IMP)WTCStoryDiagModelForInfo, &WTCOrigModelForInfo);
-    ok &= WTCSwizzleInstanceMethod("WSStatusManager", "prefetchRecentStatusesForStatusInfoModels:completion:", (IMP)WTCStoryDiagPrefetch, &WTCOrigPrefetch);
+    WTCSwizzleInstanceMethod("WSStatusesBarItemViewCell", "didTapPhoto", (IMP)WTCStoryDiagCellTap, &WTCOrigCellTap);
+    WTCSwizzleInstanceMethod("WSStatusesBarView", "statusesBarItemCellDidTapPhoto:", (IMP)WTCStoryDiagBarTap, &WTCOrigBarTap);
+    WTCSwizzleInstanceMethod("WSStatusesBarManager", "didTapStatusBarItemWithIdentifier:sourceView:", (IMP)WTCStoryDiagDidTap, &WTCOrigDidTap);
+    WTCSwizzleInstanceMethod("WSStatusesBarManager", "displayStatusViewerControllerAtIndexPath:", (IMP)WTCStoryDiagDisplay, &WTCOrigDisplay);
+    WTCSwizzleInstanceMethod("WSStatusesBarManager", "presentStatusViewerWithInitialStatusInfo:statusInfoItems:", (IMP)WTCStoryDiagPresent, &WTCOrigPresent);
+    WTCSwizzleInstanceMethod("WSStatusManager", "statusInfoModelForInfo:", (IMP)WTCStoryDiagModelForInfo, &WTCOrigModelForInfo);
+    WTCSwizzleInstanceMethod("WSStatusManager", "prefetchRecentStatusesForStatusInfoModels:completion:", (IMP)WTCStoryDiagPrefetch, &WTCOrigPrefetch);
 
     if (WTCOrigDidTap != NULL || WTCOrigPresent != NULL) {
         WTCStoryDiagInstalled = true;
-        WTCLogStoryDiag(@"story diagnostics installed (didTap=%d display=%d present=%d model=%d prefetch=%d)",
-            WTCOrigDidTap != NULL, WTCOrigDisplay != NULL, WTCOrigPresent != NULL,
-            WTCOrigModelForInfo != NULL, WTCOrigPrefetch != NULL);
+        WTCLogStoryDiag(@"story diagnostics installed (cell=%d bar=%d didTap=%d display=%d present=%d model=%d prefetch=%d)",
+            WTCOrigCellTap != NULL, WTCOrigBarTap != NULL, WTCOrigDidTap != NULL, WTCOrigDisplay != NULL,
+            WTCOrigPresent != NULL, WTCOrigModelForInfo != NULL, WTCOrigPrefetch != NULL);
         WTCLogViewerClassState();
         WTCLogSentinelState();
         id manager = WTCClassInstance(@"WSStatusesBarManager", @"sharedInstance");
         WTCLogStoryDiag(@"statusesBarManager=%p", (void *)manager);
-    }
-    if (!ok) {
-        WTCLogStoryDiag(@"story diagnostics incomplete, some classes missing yet");
     }
 }
 
