@@ -2,7 +2,7 @@
 
 [![Build](https://github.com/devilAPI/WatusiCrack/actions/workflows/build.yml/badge.svg)](https://github.com/devilAPI/WatusiCrack/actions/workflows/build.yml)
 
-Dylib-only runtime bypass for specific **Watusi 2.0** binary layouts running inside regular WhatsApp (`net.whatsapp.WhatsApp`), including non-jailbroken iOS 26 / LiveContainer setups.
+Dylib-only runtime bypass for specific **Watusi 2.0** binary layouts running inside regular WhatsApp (`net.whatsapp.WhatsApp`) or WhatsApp Business (`net.whatsapp.WhatsAppSMB`), including non-jailbroken iOS 26 / LiveContainer setups.
 
 - **Version:** 2.0.3
 - **Verified target:** Regular WhatsApp with the official Watusi 2.0 sideload/LiveContainer binary, arm64
@@ -39,11 +39,17 @@ These offsets, tables, and story-decryption values are binary-specific. A matchi
 
 ## Compatibility
 
-- **Verified:** Regular WhatsApp (`net.whatsapp.WhatsApp`) with the official Watusi 2.0 sideload/LiveContainer `Watusi.dylib`.
+- **Verified:** Regular WhatsApp (`net.whatsapp.WhatsApp`) and WhatsApp Business (`net.whatsapp.WhatsAppSMB`) with the official Watusi 2.0 sideload/LiveContainer `Watusi.dylib`.
 - **Included:** A separate Sentinel table for the official Watusi 2.0 jailbreak binary layout.
-- **Not verified or guaranteed:** Other Watusi releases or builds, other WhatsApp versions, and Watusi for WhatsApp Business (`net.whatsapp.WhatsAppBusiness`).
+- **Not verified or guaranteed:** Other Watusi releases or builds and other WhatsApp versions.
 
-Other combinations may load or partially work through the Objective-C hooks, but Sentinel-protected features can fail and a binary mismatch can crash the app. LiveContainer injection does not remove these binary-layout requirements. The jailbreak filter plist currently includes only `net.whatsapp.WhatsApp`.
+Other combinations may load or partially work through the Objective-C hooks, but Sentinel-protected features can fail and a binary mismatch can crash the app. LiveContainer injection does not remove these binary-layout requirements.
+
+The jailbreak filter plist mirrors the bundle list shipped by Watusi itself: regular and Business WhatsApp (including the numbered clones `net.whatsapp.WhatsApp1`–`5`, `net.whatsapp.WhatsAppSMB1`–`5`, `net.whatsapp1-5.WhatsApp`, `tv.othman.whatsapp-*` and `tech.othman.whatsappb-*`) plus the `com.fouadraheb.watusi` and `com.fouadraheb.watusiSMB` package identifiers.
+
+## Google Fonts downloads
+
+Watusi downloads Google Font files from its own server, which requires a logged-in account token; without an account session Watusi refuses to build the request at all. WatusiCrack rebuilds that request with the same public base URL and tweak headers, so the font list and file downloads are actually attempted instead of failing before leaving the device.
 
 ## Download
 

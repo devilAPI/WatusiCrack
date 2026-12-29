@@ -7,6 +7,34 @@
 		<key>Bundles</key>
 		<array>
 			<string>net.whatsapp.WhatsApp</string>
+			<string>net.whatsapp.WhatsAppSMB</string>
+			<string>net.whatsapp.WhatsApp1</string>
+			<string>net.whatsapp.WhatsApp2</string>
+			<string>net.whatsapp.WhatsApp3</string>
+			<string>net.whatsapp.WhatsApp4</string>
+			<string>net.whatsapp.WhatsApp5</string>
+			<string>net.whatsapp.WhatsAppSMB1</string>
+			<string>net.whatsapp.WhatsAppSMB2</string>
+			<string>net.whatsapp.WhatsAppSMB3</string>
+			<string>net.whatsapp.WhatsAppSMB4</string>
+			<string>net.whatsapp.WhatsAppSMB5</string>
+			<string>net.whatsapp1.WhatsApp</string>
+			<string>net.whatsapp2.WhatsApp</string>
+			<string>net.whatsapp3.WhatsApp</string>
+			<string>net.whatsapp4.WhatsApp</string>
+			<string>net.whatsapp5.WhatsApp</string>
+			<string>tv.othman.whatsapp-02</string>
+			<string>tv.othman.whatsapp-03</string>
+			<string>tv.othman.whatsapp-04</string>
+			<string>tv.othman.whatsapp-05</string>
+			<string>tv.othman.whatsapp-06</string>
+			<string>tech.othman.whatsappb-02</string>
+			<string>tech.othman.whatsappb-03</string>
+			<string>tech.othman.whatsappb-04</string>
+			<string>tech.othman.whatsappb-05</string>
+			<string>tech.othman.whatsappb-06</string>
+			<string>com.fouadraheb.watusi</string>
+			<string>com.fouadraheb.watusiSMB</string>
 		</array>
 	</dict>
 </dict>
