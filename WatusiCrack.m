@@ -11,6 +11,44 @@
 #import <stdint.h>
 #import <stdbool.h>
 #import <stddef.h>
+#import <mach/mach.h>
+#import <mach/message.h>
+#import <mach/ndr.h>
+#import <mach/thread_act.h>
+#import <mach/thread_status.h>
+#import <mach/exception_types.h>
+#import <pthread.h>
+#import <unistd.h>
+#import <string.h>
+
+#import "WTCSentinelBypass.h"
+
+#pragma pack(push, 4)
+typedef struct {
+    mach_msg_header_t Head;
+    mach_msg_body_t msgh_body;
+    mach_msg_port_descriptor_t thread;
+    mach_msg_port_descriptor_t task;
+    NDR_record_t NDR;
+    exception_type_t exception;
+    mach_msg_type_number_t codeCnt;
+    integer_t code[2];
+} WTCExceptionRequest;
+
+typedef struct {
+    mach_msg_header_t Head;
+    NDR_record_t NDR;
+    kern_return_t RetCode;
+} WTCExceptionReply;
+#pragma pack(pop)
+
+#define WTC_EXCEPTION_RAISE_ID 2401
+
+static mach_port_t WTCExceptionPort = MACH_PORT_NULL;
+static uintptr_t WTCWatusiBase = 0;
+static volatile bool WTCBreakpointRunning = false;
+static volatile bool WTCWatcherStarted = false;
+static volatile bool WTCBadVariantLogged = false;
 
 static IMP WTCOriginalSnapshot = NULL;
 static IMP WTCOriginalLicenceStateChanged = NULL;
@@ -33,6 +71,244 @@ static void WTCForceLicenceState(void);
 static bool WTCIsBooleanEncoding(const char *encoding) {
     return encoding != NULL &&
         (strcmp(encoding, "B") == 0 || strcmp(encoding, "c") == 0 || strcmp(encoding, "C") == 0);
+}
+
+static uintptr_t WTCFindWatusiBase(void) {
+    uint32_t imageCount = _dyld_image_count();
+    for (uint32_t index = 0; index < imageCount; index++) {
+        const char *name = _dyld_get_image_name(index);
+        if (name == NULL) {
+            continue;
+        }
+        const char *base = strrchr(name, '/');
+        base = base != NULL ? base + 1 : name;
+        if (strcmp(base, "Watusi.dylib") == 0) {
+            return (uintptr_t)_dyld_get_image_header(index);
+        }
+    }
+    return 0;
+}
+
+static const WTCSentinelBypassEntry *WTCSentinelBypassLookup(uint32_t lrOffset) {
+    size_t low = 0;
+    size_t high = sizeof(WTCSentinelBypassEntries) / sizeof(WTCSentinelBypassEntries[0]);
+    while (low < high) {
+        size_t mid = low + ((high - low) >> 1);
+        uint32_t value = WTCSentinelBypassEntries[mid].lrOffset;
+        if (value < lrOffset) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    if (low < sizeof(WTCSentinelBypassEntries) / sizeof(WTCSentinelBypassEntries[0]) &&
+        WTCSentinelBypassEntries[low].lrOffset == lrOffset) {
+        return &WTCSentinelBypassEntries[low];
+    }
+    return NULL;
+}
+
+static void WTCReplyToException(WTCExceptionRequest *request, kern_return_t code) {
+    if (request == NULL) {
+        return;
+    }
+    WTCExceptionReply reply;
+    memset(&reply, 0, sizeof(reply));
+    reply.Head.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(request->Head.msgh_bits), 0);
+    reply.Head.msgh_remote_port = request->Head.msgh_remote_port;
+    reply.Head.msgh_local_port = MACH_PORT_NULL;
+    reply.Head.msgh_size = sizeof(reply);
+    reply.Head.msgh_id = request->Head.msgh_id + 100;
+    reply.NDR = request->NDR;
+    reply.RetCode = code;
+    mach_msg(&reply.Head, MACH_SEND_MSG, sizeof(reply), 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+}
+
+static void *WTCExceptionHandlerThread(void *argument) {
+    (void)argument;
+    for (;;) {
+        uint8_t buffer[512] __attribute__((aligned(8)));
+        memset(buffer, 0, sizeof(buffer));
+        mach_msg_header_t *header = (mach_msg_header_t *)buffer;
+        kern_return_t receiveResult = mach_msg(header,
+            MACH_RCV_MSG | MACH_RCV_LARGE,
+            0,
+            sizeof(buffer),
+            WTCExceptionPort,
+            MACH_MSG_TIMEOUT_NONE,
+            MACH_PORT_NULL);
+        if (receiveResult != MACH_MSG_SUCCESS) {
+            continue;
+        }
+
+        if (header->msgh_id != WTC_EXCEPTION_RAISE_ID ||
+            (header->msgh_bits & MACH_MSGH_BITS_COMPLEX) == 0 ||
+            header->msgh_size < sizeof(WTCExceptionRequest)) {
+            WTCExceptionRequest fallback;
+            memset(&fallback, 0, sizeof(fallback));
+            memcpy(&fallback.Head, header, sizeof(mach_msg_header_t));
+            WTCReplyToException(&fallback, KERN_FAILURE);
+            continue;
+        }
+
+        WTCExceptionRequest *request = (WTCExceptionRequest *)buffer;
+        kern_return_t replyCode = KERN_FAILURE;
+
+        if (request->exception == EXC_BREAKPOINT && request->thread.name != MACH_PORT_NULL && WTCWatusiBase != 0) {
+            thread_t thread = (thread_t)request->thread.name;
+            arm_thread_state64_t state;
+            mach_msg_type_number_t stateCount = ARM_THREAD_STATE64_COUNT;
+            if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, &stateCount) == KERN_SUCCESS) {
+                uint64_t base = (uint64_t)WTCWatusiBase;
+                uint64_t helper = base + WTC_SENTINEL_HELPER_OFFSET;
+                uint64_t pc = state.__pc;
+                if (pc == helper || pc == helper + 4) {
+                    uint64_t lr = state.__lr;
+                    if (lr > base && (lr - base) <= 0xffffffffULL) {
+                        uint32_t lrOffset = (uint32_t)(lr - base);
+                        const WTCSentinelBypassEntry *entry = WTCSentinelBypassLookup(lrOffset);
+                        if (entry != NULL && entry->resumeOffset != entry->lrOffset) {
+                            state.__pc = base + entry->resumeOffset;
+                            uint32_t cpsr = (uint32_t)state.__cpsr;
+                            cpsr = (cpsr & ~0xF0000000u) | 0x60000000u;
+                            state.__cpsr = cpsr;
+                        } else {
+                            state.__pc = lr;
+                        }
+                        if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
+                            replyCode = KERN_SUCCESS;
+                        }
+                    } else {
+                        state.__pc = lr;
+                        if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
+                            replyCode = KERN_SUCCESS;
+                        }
+                    }
+                }
+            }
+        }
+
+        WTCReplyToException(request, replyCode);
+        if (request->thread.name != MACH_PORT_NULL) {
+            mach_port_deallocate(mach_task_self(), request->thread.name);
+        }
+        if (request->task.name != MACH_PORT_NULL) {
+            mach_port_deallocate(mach_task_self(), request->task.name);
+        }
+    }
+    return NULL;
+}
+
+static void WTCApplyBreakpointToThread(thread_t thread) {
+    arm_debug_state64_t debugState;
+    mach_msg_type_number_t count = ARM_DEBUG_STATE64_COUNT;
+    if (thread_get_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, &count) != KERN_SUCCESS) {
+        return;
+    }
+    uint64_t breakpoint = (uint64_t)WTCWatusiBase + WTC_SENTINEL_HELPER_OFFSET;
+    if (debugState.__bvr[0] == breakpoint && (debugState.__bcr[0] & 1u) != 0) {
+        return;
+    }
+    arm_debug_state64_t cleared;
+    memset(&cleared, 0, sizeof(cleared));
+    thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&cleared, ARM_DEBUG_STATE64_COUNT);
+    debugState.__bvr[0] = breakpoint;
+    debugState.__bcr[0] = 0x1e5u;
+    thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT);
+}
+
+static void WTCApplyBreakpointToAllThreads(void) {
+    if (!WTCBreakpointRunning || WTCWatusiBase == 0) {
+        return;
+    }
+    thread_act_array_t threads = NULL;
+    mach_msg_type_number_t threadCount = 0;
+    if (task_threads(mach_task_self(), &threads, &threadCount) != KERN_SUCCESS || threads == NULL) {
+        return;
+    }
+    for (mach_msg_type_number_t index = 0; index < threadCount; index++) {
+        WTCApplyBreakpointToThread(threads[index]);
+    }
+    for (mach_msg_type_number_t index = 0; index < threadCount; index++) {
+        mach_port_deallocate(mach_task_self(), threads[index]);
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)threads, (vm_size_t)threadCount * sizeof(thread_act_t));
+}
+
+static void *WTCBreakpointWatcherThread(void *argument) {
+    (void)argument;
+    for (;;) {
+        if (WTCBreakpointRunning) {
+            task_set_exception_ports(mach_task_self(),
+                EXC_MASK_BREAKPOINT,
+                WTCExceptionPort,
+                EXCEPTION_DEFAULT,
+                ARM_THREAD_STATE64);
+            WTCApplyBreakpointToAllThreads();
+        }
+        usleep(100000);
+    }
+    return NULL;
+}
+
+static void WTCTryEnableHardwareBreakpoint(void) {
+    if (WTCBreakpointRunning) {
+        return;
+    }
+    uintptr_t base = WTCFindWatusiBase();
+    if (base == 0) {
+        return;
+    }
+    uint32_t variant = *(volatile uint32_t *)(base + WTC_SENTINEL_VARIANT_OFFSET);
+    if (variant != WTC_SENTINEL_VARIANT_SIDELOAD) {
+        WTCBadVariantLogged = true;
+        return;
+    }
+
+    if (WTCExceptionPort == MACH_PORT_NULL) {
+        mach_port_t port = MACH_PORT_NULL;
+        if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port) != KERN_SUCCESS) {
+            return;
+        }
+        if (mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) {
+            mach_port_destroy(mach_task_self(), port);
+            return;
+        }
+        WTCExceptionPort = port;
+        pthread_attr_t attributes;
+        pthread_attr_init(&attributes);
+        pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+        pthread_t handlerThread;
+        int createResult = pthread_create(&handlerThread, &attributes, WTCExceptionHandlerThread, NULL);
+        pthread_attr_destroy(&attributes);
+        if (createResult != 0) {
+            mach_port_destroy(mach_task_self(), WTCExceptionPort);
+            WTCExceptionPort = MACH_PORT_NULL;
+            return;
+        }
+    }
+
+    if (task_set_exception_ports(mach_task_self(),
+            EXC_MASK_BREAKPOINT,
+            WTCExceptionPort,
+            EXCEPTION_DEFAULT,
+            ARM_THREAD_STATE64) != KERN_SUCCESS) {
+        return;
+    }
+
+    WTCWatusiBase = base;
+    WTCBreakpointRunning = true;
+    WTCApplyBreakpointToAllThreads();
+
+    if (!WTCWatcherStarted) {
+        WTCWatcherStarted = true;
+        pthread_attr_t attributes;
+        pthread_attr_init(&attributes);
+        pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+        pthread_t watcherThread;
+        pthread_create(&watcherThread, &attributes, WTCBreakpointWatcherThread, NULL);
+        pthread_attr_destroy(&attributes);
+    }
 }
 
 typedef struct {
@@ -131,6 +407,7 @@ static bool WTCForceFlagsStoreState(id store) {
 }
 
 static void WTCApplyFlagsState(void) {
+    WTCTryEnableHardwareBreakpoint();
     if (!WTCHooksInstalled) {
         return;
     }
@@ -678,6 +955,7 @@ static void WTCScheduleRetry(unsigned attempt) {
 }
 
 static void WTCTryInstallHooks(unsigned attempt) {
+    WTCTryEnableHardwareBreakpoint();
     const size_t specCount = sizeof(WTCHookSpecs) / sizeof(WTCHookSpecs[0]);
     size_t resolvedCount = 0;
     size_t missingCount = 0;
@@ -745,6 +1023,7 @@ static void WTCTryInstallHooks(unsigned attempt) {
 static void WTCImageAdded(const struct mach_header *header, intptr_t slide) {
     (void)header;
     (void)slide;
+    WTCTryEnableHardwareBreakpoint();
     dispatch_async(dispatch_get_main_queue(), ^{
         WTCTryInstallHooks(0);
     });
