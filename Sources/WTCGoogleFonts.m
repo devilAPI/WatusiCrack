@@ -7,16 +7,28 @@
 
 #import "WTCGoogleFonts.h"
 
-// Watusi builds its Google Fonts requests through
-// `FRFontsCenter +requestWithPath:query:`. When no account session is active
-// (unlicensed/cracked installs) that method returns nil, so the request is
-// never sent and the UI reports a login problem. The font catalog is public,
-// so instead of dropping the request it is rebuilt with the same base URL and
-// tweak headers the client uses for its public endpoints.
+// Watusi's Google Fonts flow:
+//
+//   FRGoogleFontCatalog -loadWithCompletion:
+//        -> FRFontsCenter +sendRequest:authenticated:completion:   (public catalog)
+//        -> FRGoogleFontCatalog -applyParsed:                       (build family objects)
+//   FRGoogleFontCatalog -installFamily:variants:progress:completion:
+//        -> FRFontsCenter +requestWithPath:query:  (authenticated file request)
+//        -> FRFontsCenter +sendRequest:authenticated:completion:
+//        -> installFamily:variants:files:progress:completion:
+//
+// On an unlicensed install the catalog is public, but the font *files* request
+// requires an account token and never leaves the device. The catalog already
+// carries each family's Google Fonts URL and lists the exact variant names, so
+// the missing files are rebuilt directly from fonts.gstatic.com and handed to
+// Watusi's own importer.
 
-static NSString *const WTCFontsServerBaseURL = @"https://fouadraheb.com";
+static NSString *const WTCGoogleStyleSheetURL = @"https://fonts.googleapis.com/css2?family=%@&display=swap";
+static NSString *const WTCGoogleFontsUserAgent = @"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 
-static NSMutableDictionary<NSString *, NSValue *> *WTCFontOriginalIMPs(void) {
+typedef void (^WTCGoogleFontFilesCompletion)(NSDictionary *files, NSError *error);
+
+static NSMutableDictionary<NSString *, NSValue *> *WTCGoogleFontOriginalIMPs(void) {
     static NSMutableDictionary<NSString *, NSValue *> *table = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -25,114 +37,224 @@ static NSMutableDictionary<NSString *, NSValue *> *WTCFontOriginalIMPs(void) {
     return table;
 }
 
-static NSString *WTCFontIMPKey(Class cls, SEL selector) {
+static NSString *WTCGoogleFontIMPKey(Class cls, SEL selector) {
     return [NSString stringWithFormat:@"%s/%s", class_getName(cls), sel_getName(selector)];
 }
 
-static IMP WTCFontOriginalIMP(Class cls, SEL selector) {
-    return (IMP)WTCFontOriginalIMPs()[WTCFontIMPKey(cls, selector)].pointerValue;
+static IMP WTCGoogleFontOriginalIMP(Class cls, SEL selector) {
+    return (IMP)WTCGoogleFontOriginalIMPs()[WTCGoogleFontIMPKey(cls, selector)].pointerValue;
 }
 
-static NSString *WTCPercentEncoded(NSString *value) {
-    return [value stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+static NSString *WTCGoogleVariantToken(id variant) {
+    if (![variant isKindOfClass:[NSString class]]) {
+        return @"regular";
+    }
+    NSString *token = [(NSString *)variant lowercaseString];
+    if ([token isEqualToString:@"regular"] || [token isEqualToString:@"normal"] || token.length == 0) {
+        return @"regular";
+    }
+    return token;
 }
 
-static NSString *WTCFontQueryString(id query) {
-    NSMutableArray<NSString *> *pairs = [NSMutableArray array];
-    if ([query isKindOfClass:[NSDictionary class]]) {
-        NSDictionary *dictionary = query;
-        for (NSString *name in dictionary) {
-            if (![name isKindOfClass:[NSString class]] || name.length == 0) {
-                continue;
-            }
-            id rawValue = dictionary[name];
-            NSString *value = nil;
-            if ([rawValue isKindOfClass:[NSString class]]) {
-                value = rawValue;
-            } else if ([rawValue isKindOfClass:[NSNumber class]]) {
-                value = [rawValue stringValue];
-            } else if ([rawValue isKindOfClass:[NSArray class]]) {
-                NSMutableArray<NSString *> *parts = [NSMutableArray array];
-                for (id item in (NSArray *)rawValue) {
-                    [parts addObject:[item isKindOfClass:[NSString class]] ? item : [item description]];
+static NSInteger WTCGoogleVariantWeight(NSString *variant) {
+    NSMutableString *digits = [NSMutableString string];
+    for (NSUInteger index = 0; index < variant.length; index++) {
+        unichar character = [variant characterAtIndex:index];
+        if (character >= '0' && character <= '9') {
+            [digits appendFormat:@"%C", character];
+        }
+    }
+    return digits.length > 0 ? digits.integerValue : 400;
+}
+
+static NSURL *WTCGoogleFontURLFromStyleSheet(NSString *css) {
+    NSRange range = [css rangeOfString:@"url("];
+    if (range.location == NSNotFound) {
+        return nil;
+    }
+    NSUInteger start = NSMaxRange(range);
+    NSRange closing = [css rangeOfString:@")" options:0 range:NSMakeRange(start, css.length - start)];
+    if (closing.location == NSNotFound) {
+        return nil;
+    }
+    NSString *raw = [css substringWithRange:NSMakeRange(start, closing.location - start)];
+    raw = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    raw = [raw stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\"'"]];
+    return raw.length > 0 ? [NSURL URLWithString:raw] : nil;
+}
+
+static NSDictionary<NSString *, NSURL *> *WTCGoogleStyleMapFromStyleSheet(NSString *css) {
+    NSMutableDictionary<NSString *, NSURL *> *map = [NSMutableDictionary dictionary];
+    for (NSString *block in [css componentsSeparatedByString:@"@font-face"]) {
+        NSURL *fontURL = WTCGoogleFontURLFromStyleSheet(block);
+        if (fontURL == nil) {
+            continue;
+        }
+        NSString *style = ([block containsString:@"font-style: italic"] || [block containsString:@"font-style:italic"]) ? @"italic" : @"normal";
+        NSRange weightRange = [block rangeOfString:@"font-weight:"];
+        NSString *weight = @"400";
+        if (weightRange.location != NSNotFound) {
+            NSString *tail = [block substringFromIndex:NSMaxRange(weightRange)];
+            NSMutableString *digits = [NSMutableString string];
+            for (NSUInteger index = 0; index < tail.length; index++) {
+                unichar character = [tail characterAtIndex:index];
+                if (character >= '0' && character <= '9') {
+                    [digits appendFormat:@"%C", character];
+                } else if (digits.length > 0) {
+                    break;
                 }
-                value = [parts componentsJoinedByString:@","];
             }
-            if (value.length == 0) {
-                continue;
+            if (digits.length > 0) {
+                weight = digits;
             }
-            [pairs addObject:[NSString stringWithFormat:@"%@=%@", WTCPercentEncoded(name), WTCPercentEncoded(value)]];
         }
-    } else if ([query isKindOfClass:[NSString class]]) {
-        for (NSString *pair in [(NSString *)query componentsSeparatedByString:@"&"]) {
-            NSRange separator = [pair rangeOfString:@"="];
-            if (separator.location == NSNotFound || separator.location == 0) {
-                continue;
-            }
-            NSString *name = [pair substringToIndex:separator.location];
-            NSString *value = [pair substringFromIndex:NSMaxRange(separator)];
-            if (value.length == 0) {
-                continue;
-            }
-            [pairs addObject:[NSString stringWithFormat:@"%@=%@",
-                WTCPercentEncoded(name),
-                WTCPercentEncoded([value stringByRemovingPercentEncoding] ?: value)]];
-        }
+        map[[NSString stringWithFormat:@"%@,%@", style, weight]] = fontURL;
     }
-    return pairs.count > 0 ? [pairs componentsJoinedByString:@"&"] : nil;
+    return map;
 }
 
-// FRFontsCenter +requestWithPath:query: — the host session decides whether a
-// request can be built at all. Always build it and let the server answer.
-static id WTCFontsRequestWithPath(id self, SEL command, NSString *path, id query) {
-    if ([path isKindOfClass:[NSString class]] && path.length > 0) {
-        NSString *requestPath = [path hasPrefix:@"/"] ? path : [@"/" stringByAppendingString:path];
-        while ([requestPath hasSuffix:@"/"] && requestPath.length > 1) {
-            requestPath = [requestPath substringToIndex:requestPath.length - 1];
+// One css2 request returns a face per (style, weight) tuple. Requesting the
+// family's full variant list in a single call covers every style the catalog
+// offers and avoids Google's per-request URL style variants.
+static void WTCGoogleFetchStyleMap(NSURLSession *session, NSString *family, NSArray *variants, void (^completion)(NSDictionary<NSString *, NSURL *> *map)) {
+    NSMutableArray<NSString *> *tuples = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (id rawVariant in variants.count > 0 ? variants : @[ @"regular" ]) {
+        NSString *variant = WTCGoogleVariantToken(rawVariant);
+        NSString *style = [variant containsString:@"italic"] ? @"italic" : @"normal";
+        NSString *tuple = [NSString stringWithFormat:@"%@,%@", style, @(WTCGoogleVariantWeight(variant))];
+        if ([seen containsObject:tuple]) {
+            continue;
         }
-        NSMutableString *urlString = [NSMutableString stringWithString:[WTCFontsServerBaseURL stringByAppendingString:requestPath]];
-        NSString *queryString = WTCFontQueryString(query);
-        if (queryString != nil) {
-            [urlString appendFormat:@"?%@", queryString];
-        }
-        NSURL *url = [NSURL URLWithString:urlString];
-        if (url != nil) {
-            NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
-                                                                   cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
-                                                               timeoutInterval:30];
-            [request setHTTPMethod:@"GET"];
-            [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-            [request setValue:@"8" forHTTPHeaderField:@"X-Tweak-Product-ID"];
-            [request setValue:@"2.0" forHTTPHeaderField:@"X-Tweak-Version"];
-            return request;
-        }
+        [seen addObject:tuple];
+        [tuples addObject:tuple];
     }
 
-    Class cls = object_getClass(self);
-    IMP original = cls != Nil ? WTCFontOriginalIMP(cls, command) : NULL;
-    if (original != NULL) {
-        return ((id (*)(id, SEL, id, id))original)(self, command, path, query);
+    NSString *encodedFamily = [family stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+    NSString *urlString = [NSString stringWithFormat:WTCGoogleStyleSheetURL, encodedFamily];
+    if (tuples.count > 0) {
+        urlString = [urlString stringByAppendingFormat:@"&ital,wght@%@", [tuples componentsJoinedByString:@";"]];
     }
-    return nil;
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlString]
+                                                           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                       timeoutInterval:30];
+    [request setValue:WTCGoogleFontsUserAgent forHTTPHeaderField:@"User-Agent"];
+
+    [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSString *css = data.length > 0 ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+        completion(css.length > 0 ? WTCGoogleStyleMapFromStyleSheet(css) : @{});
+    }] resume];
+}
+
+static void WTCGoogleDownloadFiles(NSURLSession *session, NSString *family, NSDictionary<NSString *, NSURL *> *variantURLs, WTCGoogleFontFilesCompletion completion) {
+    NSMutableDictionary *files = [NSMutableDictionary dictionary];
+    dispatch_group_t group = dispatch_group_create();
+    NSLock *lock = [NSLock new];
+
+    for (NSString *variant in variantURLs) {
+        NSURL *url = variantURLs[variant];
+        dispatch_group_enter(group);
+        [[session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            if (data.length > 0) {
+                NSString *base64 = [data base64EncodedStringWithOptions:0];
+                if (base64.length > 0) {
+                    [lock lock];
+                    files[variant] = base64;
+                    [lock unlock];
+                }
+            } else {
+                NSLog(@"[WatusiCrack] Google Fonts download failed for %@ %@: %@", family, variant, error ?: @"empty response");
+            }
+            dispatch_group_leave(group);
+        }] resume];
+    }
+
+    dispatch_group_notify(group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        completion(files.count > 0 ? [files copy] : nil, files.count > 0 ? nil : [NSError errorWithDomain:@"FRFontsErrorDomain" code:-1 userInfo:nil]);
+    });
+}
+
+#pragma mark - Install hook
+
+static void WTCGoogleInstallFamily(id self, SEL command, id family, id variants, id progress, id completion) {
+    Class cls = object_getClass((id)self);
+    IMP original = WTCGoogleFontOriginalIMP(cls, command);
+    if (original == NULL) {
+        if (completion != NULL) {
+            ((void (*)(id, id))completion)(nil, nil);
+        }
+        return;
+    }
+
+    NSString *familyName = [family isKindOfClass:[NSString class]]
+        ? family
+        : [family isKindOfClass:[NSDictionary class]] ? family[@"family"] : nil;
+    NSArray *variantList = [variants isKindOfClass:[NSArray class]] ? variants : @[];
+    if (familyName.length == 0) {
+        ((void (*)(id, SEL, id, id, id, id))original)(self, command, family, variants, progress, completion);
+        return;
+    }
+
+    // Give the server a chance first; only replace it when it yields no files.
+    void (^completionBlock)(id, id) = ^(id files, id error) {
+        if (files != nil) {
+            if (completion != NULL) {
+                ((void (*)(id, id))completion)(files, error);
+            }
+            return;
+        }
+        NSLog(@"[WatusiCrack] Google Fonts server install failed for %@; downloading from Google", familyName);
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration ephemeralSessionConfiguration]];
+        WTCGoogleFetchStyleMap(session, familyName, variantList, ^(NSDictionary<NSString *, NSURL *> *styleMap) {
+            NSMutableDictionary<NSString *, NSURL *> *variantURLs = [NSMutableDictionary dictionary];
+            for (id rawVariant in variantList) {
+                NSString *variant = WTCGoogleVariantToken(rawVariant);
+                NSString *token = [NSString stringWithFormat:@"%@,%@", [variant containsString:@"italic"] ? @"italic" : @"normal", @(WTCGoogleVariantWeight(variant))];
+                NSURL *url = styleMap[token];
+                if (url != nil) {
+                    variantURLs[variant] = url;
+                }
+            }
+            if (variantURLs.count == 0) {
+                NSLog(@"[WatusiCrack] Google Fonts stylesheet had no usable faces for %@", familyName);
+                if (completion != NULL) {
+                    ((void (*)(id, id))completion)(nil, error);
+                }
+                return;
+            }
+            WTCGoogleDownloadFiles(session, familyName, variantURLs, ^(NSDictionary *files, NSError *downloadError) {
+                if (files == nil) {
+                    if (completion != NULL) {
+                        ((void (*)(id, id))completion)(nil, downloadError ?: error);
+                    }
+                    return;
+                }
+                NSLog(@"[WatusiCrack] Downloaded %lu Google Font file(s) for %@", (unsigned long)files.count, familyName);
+                ((void (*)(id, SEL, id, id, id, id, id))original)(self, command, family, variants, files, progress, completion);
+            });
+        });
+    };
+
+    ((void (*)(id, SEL, id, id, id, id))original)(self, command, family, variants, progress, (id)completionBlock);
 }
 
 void WTCInstallGoogleFontsFallback(void) {
-    Class cls = objc_getClass("FRFontsCenter");
+    Class cls = objc_getClass("FRGoogleFontCatalog");
     if (cls == Nil) {
         return;
     }
-    SEL selector = sel_registerName("requestWithPath:query:");
-    Method method = class_getClassMethod(cls, selector);
+    SEL selector = sel_registerName("installFamily:variants:progress:completion:");
+    Method method = class_getInstanceMethod(cls, selector);
     if (method == NULL) {
         return;
     }
-    NSMutableDictionary<NSString *, NSValue *> *table = WTCFontOriginalIMPs();
-    NSString *key = WTCFontIMPKey(cls, selector);
+    NSMutableDictionary<NSString *, NSValue *> *table = WTCGoogleFontOriginalIMPs();
+    NSString *key = WTCGoogleFontIMPKey(cls, selector);
     IMP current = method_getImplementation(method);
     if ((IMP)table[key].pointerValue == current) {
         return;
     }
     table[key] = [NSValue valueWithPointer:(void *)current];
-    method_setImplementation(method, (IMP)WTCFontsRequestWithPath);
-    NSLog(@"[WatusiCrack] Google Fonts request builder installed");
+    method_setImplementation(method, (IMP)WTCGoogleInstallFamily);
+    NSLog(@"[WatusiCrack] Google Fonts install fallback installed");
 }

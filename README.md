@@ -49,7 +49,7 @@ The jailbreak filter plist mirrors the bundle list shipped by Watusi itself: reg
 
 ## Google Fonts downloads
 
-Watusi downloads Google Font files from its own server, which requires a logged-in account token; without an account session Watusi refuses to build the request at all. WatusiCrack rebuilds that request with the same public base URL and tweak headers, so the font list and file downloads are actually attempted instead of failing before leaving the device.
+Watusi's font list is public, but the font *files* are served from an endpoint that requires a logged-in account token. WatusiCrack lets Watusi try its own download first and, when no files come back, fetches the same styles from Google's own font host (`fonts.gstatic.com`) and feeds them to Watusi's existing importer, so the fonts are installed with the theme/font features intact.
 
 ## Download
 
