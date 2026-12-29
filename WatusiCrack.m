@@ -50,6 +50,10 @@ static uintptr_t WTCWatusiBase = 0;
 static volatile bool WTCBreakpointRunning = false;
 static volatile bool WTCWatcherStarted = false;
 static volatile bool WTCBadVariantLogged = false;
+static volatile uint64_t WTCHelperTrapCount = 0;
+static volatile uint64_t WTCCompareTrapCount = 0;
+static volatile uint64_t WTCUnknownTrapCount = 0;
+static volatile uint64_t WTCUnknownHelperCount = 0;
 
 static IMP WTCOriginalSnapshot = NULL;
 static IMP WTCOriginalLicenceStateChanged = NULL;
@@ -192,10 +196,14 @@ static void *WTCExceptionHandlerThread(void *argument) {
                 }
 
                 if (pc == helper || pc == helper + 4) {
+                    WTCHelperTrapCount++;
                     uint64_t lr = state.__lr;
                     const WTCSentinelBypassEntry *entry = NULL;
                     if (lr > base && (lr - base) <= 0xffffffffULL) {
                         entry = WTCSentinelBypassLookup((uint32_t)(lr - base));
+                    }
+                    if (entry == NULL) {
+                        WTCUnknownHelperCount++;
                     }
                     state.__x[0] = 0;
                     state.__pc = lr;
@@ -231,6 +239,7 @@ static void *WTCExceptionHandlerThread(void *argument) {
                         }
                     }
                     if (matchedSlot != 0) {
+                        WTCCompareTrapCount++;
                         uint32_t cpsr = (uint32_t)state.__cpsr;
                         cpsr = (cpsr & ~0xF0000000u) | 0x60000000u;
                         state.__cpsr = cpsr;
@@ -269,6 +278,8 @@ static void *WTCExceptionHandlerThread(void *argument) {
                         if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
                             replyCode = KERN_SUCCESS;
                         }
+                    } else {
+                        WTCUnknownTrapCount++;
                     }
                 }
             }
@@ -1123,6 +1134,91 @@ static void WTCImageAdded(const struct mach_header *header, intptr_t slide) {
     });
 }
 
+static void WTCPresentDiagnostics(void) {
+    Class appClass = NSClassFromString(@"UIApplication");
+    if (appClass == Nil) {
+        return;
+    }
+    id app = ((id (*)(id, SEL))objc_msgSend)((id)appClass, sel_registerName("sharedApplication"));
+    if (app == nil) {
+        return;
+    }
+    id keyWindow = nil;
+    id scenes = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("connectedScenes"));
+    for (id scene in scenes) {
+        id windows = ((id (*)(id, SEL))objc_msgSend)(scene, sel_registerName("windows"));
+        for (id window in windows) {
+            if (((BOOL (*)(id, SEL))objc_msgSend)(window, sel_registerName("isKeyWindow"))) {
+                keyWindow = window;
+                break;
+            }
+        }
+        if (keyWindow != nil) {
+            break;
+        }
+    }
+    if (keyWindow == nil) {
+        id windows = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
+        for (id window in windows) {
+            if (((BOOL (*)(id, SEL))objc_msgSend)(window, sel_registerName("isKeyWindow"))) {
+                keyWindow = window;
+                break;
+            }
+        }
+    }
+    if (keyWindow == nil) {
+        id windows = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
+        keyWindow = [windows firstObject];
+    }
+    id root = keyWindow != nil ? ((id (*)(id, SEL))objc_msgSend)(keyWindow, sel_registerName("rootViewController")) : nil;
+    if (root == nil) {
+        return;
+    }
+    for (;;) {
+        id presented = ((id (*)(id, SEL))objc_msgSend)(root, sel_registerName("presentedViewController"));
+        if (presented == nil) {
+            break;
+        }
+        root = presented;
+    }
+    uint32_t variant = WTCWatusiBase != 0 ? *(volatile uint32_t *)(WTCWatusiBase + WTC_SENTINEL_VARIANT_OFFSET) : 0;
+    NSString *message = [NSString stringWithFormat:
+        @"running=%d base=%p variant=0x%08x\nhelperTraps=%llu\ncompareTraps=%llu\nunknownTraps=%llu\nunknownHelpers=%llu\nhooks=%d\n",
+        WTCBreakpointRunning ? 1 : 0,
+        (void *)WTCWatusiBase,
+        variant,
+        (unsigned long long)WTCHelperTrapCount,
+        (unsigned long long)WTCCompareTrapCount,
+        (unsigned long long)WTCUnknownTrapCount,
+        (unsigned long long)WTCUnknownHelperCount,
+        WTCHooksInstalled ? 1 : 0];
+
+    Class alertClass = NSClassFromString(@"UIAlertController");
+    Class actionClass = NSClassFromString(@"UIAlertAction");
+    if (alertClass == Nil || actionClass == Nil) {
+        return;
+    }
+    id alert = ((id (*)(id, SEL, id, id, long long))objc_msgSend)(
+        (id)alertClass,
+        sel_registerName("alertControllerWithTitle:message:preferredStyle:"),
+        (id)@"WatusiCrack Diagnostics",
+        (id)message,
+        1);
+    id action = ((id (*)(id, SEL, id, long long, id))objc_msgSend)(
+        (id)actionClass,
+        sel_registerName("actionWithTitle:style:handler:"),
+        (id)@"OK",
+        0,
+        nil);
+    ((void (*)(id, SEL, id))objc_msgSend)(alert, sel_registerName("addAction:"), action);
+    ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(
+        root,
+        sel_registerName("presentViewController:animated:completion:"),
+        alert,
+        YES,
+        nil);
+}
+
 __attribute__((constructor)) static void WTCInitializeCrack(void) {
     WTCStartBreakpointService();
     WTCTryInstallHooks(0);
@@ -1137,6 +1233,10 @@ __attribute__((constructor)) static void WTCInitializeCrack(void) {
         });
         dispatch_resume(WTCStateTimer);
     }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        WTCPresentDiagnostics();
+    });
 
     dispatch_async(dispatch_get_main_queue(), ^{
         WTCActivationObserver = [[NSNotificationCenter defaultCenter]
