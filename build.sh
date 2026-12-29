@@ -2,6 +2,7 @@
 set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+SOURCES="$ROOT/Sources"
 OUTPUT=${1:-"$ROOT/build/WatusiCrack.dylib"}
 OUTPUT_DIR=$(dirname "$OUTPUT")
 OUTPUT_NAME=${OUTPUT##*/}
@@ -15,13 +16,14 @@ if [ "$(uname -s)" = "Darwin" ] && command -v xcrun >/dev/null 2>&1; then
     -arch arm64 \
     -miphoneos-version-min="$MIN_IOS" \
     -O2 -fblocks -fPIC -fno-objc-arc \
+    -I"$SOURCES" \
     -dynamiclib \
     -install_name "@executable_path/$OUTPUT_NAME" \
     -isysroot "$SDK" \
     -framework Foundation \
     -framework CoreFoundation \
     -lobjc \
-    "$ROOT/WatusiCrack.m" \
+    "$SOURCES"/*.m \
     -o "$OUTPUT"
 else
   SDK=${IOS_SDK:-}
@@ -30,13 +32,18 @@ else
     exit 1
   fi
 
-  OBJ=$(mktemp "${TMPDIR:-/tmp}/watusicrack.XXXXXX")
-  trap 'rm -f "$OBJ"' EXIT HUP INT TERM
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/watusicrack.XXXXXX")
+  trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 
-  clang --target="arm64-apple-ios${MIN_IOS}" -O2 -fblocks -fPIC -fno-objc-arc \
-    -isysroot "$SDK" \
-    -c "$ROOT/WatusiCrack.m" -o "$OBJ"
+  OBJECTS=""
+  for SOURCE in "$SOURCES"/*.m; do
+    OBJECT="$WORK/$(basename "$SOURCE" .m).o"
+    clang --target="arm64-apple-ios${MIN_IOS}" -O2 -fblocks -fPIC -fno-objc-arc \
+      -I"$SOURCES" -isysroot "$SDK" -c "$SOURCE" -o "$OBJECT"
+    OBJECTS="$OBJECTS $OBJECT"
+  done
 
+  # shellcheck disable=SC2086
   ld64.lld -dylib -arch arm64 -platform_version ios "$MIN_IOS" "${IOS_SDK_VERSION:-16.5}" \
     -install_name "@executable_path/$OUTPUT_NAME" \
     -syslibroot "$SDK" \
@@ -46,9 +53,9 @@ else
     -framework Foundation \
     -framework CoreFoundation \
     -lobjc \
-    -o "$OUTPUT" "$OBJ"
+    -o "$OUTPUT" $OBJECTS
 
-  rm -f "$OBJ"
+  rm -rf "$WORK"
   trap - EXIT HUP INT TERM
 fi
 
