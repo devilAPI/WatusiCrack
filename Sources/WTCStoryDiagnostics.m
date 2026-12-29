@@ -6,6 +6,7 @@
 #import <string.h>
 
 #import "WTCStoryDiagnostics.h"
+#import "WTCSentinelService.h"
 
 // Temporary story-viewer diagnostics: swizzles the WSStatusesBarManager /
 // WSStatusManager story chain with pass-through logging hooks so the point of
@@ -363,6 +364,8 @@ static void WTCStoryDiagPresent(id self, SEL command, id initialStatusInfo, id s
     WTCLogViewerInitImplementation();
     WTCLogDecryptedViewerClassName();
     WTCLogSentinelState();
+    WTCLogStoryDiag(@"sentinel: story keystream served %llu times",
+        (unsigned long long)WTCStoryKeystreamServed());
     if (WTCOrigPresent != NULL) {
         ((void (*)(id, SEL, id, id))WTCOrigPresent)(self, command, initialStatusInfo, statusInfoItems);
     }

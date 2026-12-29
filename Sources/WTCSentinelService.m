@@ -42,12 +42,32 @@ typedef struct {
 #define WTC_EXCEPTION_RAISE_ID 2401
 #define WTC_MAX_COMPARE_SLOTS 3
 
+// The story presenter decrypts "WAStatusViewerViewController" with four
+// Sentinel helper calls seeded with WTC_SENTINEL_STORY_SEED_BASE | round.
+// On a licensed install the helper produces the keystream below; cracked
+// installs receive a deterministic decoy instead, which turns the decrypted
+// class name into garbage and silently aborts the presenter. The handler
+// recognizes these seeds and feeds the correct keystream directly.
+#define WTC_SENTINEL_STORY_SEED_BASE 0x1be4d23f1645d528ull
+
+static const uint64_t WTCStoryKeystream[] = {
+    0x0180649365e7076dull,
+    0x5861e6814031a1aaull,
+    0x08fcf90f6b6a4984ull,
+    0x000000005033fa68ull,
+};
+
 static mach_port_t WTCExceptionPort = MACH_PORT_NULL;
 static uintptr_t WTCWatusiBase = 0;
 static const WTCSentinelBypassEntry *WTCSentinelEntries = NULL;
 static uint32_t WTCSentinelEntryCount = 0;
 static volatile bool WTCBreakpointRunning = false;
 static volatile bool WTCWatcherStarted = false;
+static volatile uint64_t WTCStoryKeystreamServedCount = 0;
+
+uint64_t WTCStoryKeystreamServed(void) {
+    return WTCStoryKeystreamServedCount;
+}
 
 static uintptr_t WTCFindWatusiBase(void) {
     uint32_t imageCount = _dyld_image_count();
@@ -196,12 +216,25 @@ static void *WTCExceptionHandlerThread(void *argument) {
                 const WTCSentinelBypassEntry *returnEntry = offset != 0 ? WTCSentinelBypassLookup(offset) : NULL;
                 const WTCSentinelBypassEntry *compareEntry = offset != 0 ? WTCSentinelBypassEntryForCompare(offset) : NULL;
 
-                if (pc == helper || pc == helper + 4) {
-                    // At the helper entry, temporarily move the breakpoint off the
-                    // helper so its first instruction can execute. Use a separate
-                    // slot for the caller return address; the helper breakpoint is
-                    // restored as soon as the real helper returns.
-                    if (WTCSetThreadDebugState(thread, 0, state.__lr, NULL, 0)) {
+                if (pc == helper) {
+                    uint64_t seed = state.__x[0];
+                    if (seed >= WTC_SENTINEL_STORY_SEED_BASE && seed < WTC_SENTINEL_STORY_SEED_BASE + 4) {
+                        // Story class-name keystream call: skip the decoyed
+                        // helper and return the correct keystream directly.
+                        // Nothing has executed yet, so skipping to the return
+                        // address leaves the stack balanced.
+                        state.__x[0] = WTCStoryKeystream[seed - WTC_SENTINEL_STORY_SEED_BASE];
+                        state.__pc = state.__lr;
+                        WTCStoryKeystreamServedCount++;
+                        if (WTCSetThreadDebugState(thread, helper, 0, NULL, 0) &&
+                            thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
+                            replyCode = KERN_SUCCESS;
+                        }
+                    } else if (WTCSetThreadDebugState(thread, 0, state.__lr, NULL, 0)) {
+                        // At the helper entry, temporarily move the breakpoint off
+                        // the helper so its first instruction can execute. Use a
+                        // separate slot for the caller return address; the helper
+                        // breakpoint is restored as soon as the real helper returns.
                         replyCode = KERN_SUCCESS;
                     } else {
                         state.__x[0] = 0;
@@ -209,6 +242,12 @@ static void *WTCExceptionHandlerThread(void *argument) {
                         if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
                             replyCode = KERN_SUCCESS;
                         }
+                    }
+                } else if (pc == helper + 4) {
+                    // First instruction already executed: treat as a normal
+                    // entry and let the real helper run to completion.
+                    if (WTCSetThreadDebugState(thread, 0, state.__lr, NULL, 0)) {
+                        replyCode = KERN_SUCCESS;
                     }
                 } else if (returnEntry != NULL) {
                     // Returned from the Sentinel helper. Restore the helper entry
