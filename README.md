@@ -2,11 +2,11 @@
 
 [![Build](https://github.com/devilAPI/WatusiCrack/actions/workflows/build.yml/badge.svg)](https://github.com/devilAPI/WatusiCrack/actions/workflows/build.yml)
 
-Dylib-only runtime bypass for **Watusi 1.0 through current Watusi 2.x** running inside WhatsApp (`net.whatsapp.WhatsApp`), including non-jailbroken iOS 26 / LiveContainer setups.
+Dylib-only runtime bypass for specific **Watusi 2.0** binary layouts running inside regular WhatsApp (`net.whatsapp.WhatsApp`), including non-jailbroken iOS 26 / LiveContainer setups.
 
 - **Version:** 2.0.3
-- **Target:** Watusi 1.0+ / WhatsApp, arm64
-- **Minimum iOS:** 15.5
+- **Verified target:** Regular WhatsApp with the official Watusi 2.0 sideload/LiveContainer binary, arm64
+- **Minimum iOS:** 15.5 (build target, not a compatibility guarantee)
 - **Install name:** `@executable_path/WatusiCrack.dylib`
 - **Outputs:** `WatusiCrack.dylib`, rootful and rootless `.deb` packages
 
@@ -16,7 +16,7 @@ WatusiCrack activates Watusi and removes its advertisement banner and licence pr
 
 ### Runtime hooks
 
-A retrying Objective-C hook installer activates Watusi licence/settings state, fixes `WSSettingsSaver boolForKey:`, hidden-chat predicates, receipt/privacy gates, status/online gates, flags-store state, and purchase/licence prompts. Missing classes and selectors are skipped and retried, so the tweak is not tied to a single Watusi version.
+A retrying Objective-C hook installer activates Watusi licence/settings state, fixes `WSSettingsSaver boolForKey:`, hidden-chat predicates, receipt/privacy gates, status/online gates, flags-store state, and purchase/licence prompts. Missing classes and selectors are skipped and retried. This can allow partial operation on other builds, but it does not establish compatibility with them.
 
 ### Sentinel hardware-breakpoint bypass
 
@@ -30,12 +30,20 @@ Instead, `WTCSentinelService` uses ARM64 debug registers:
 4. At the skip the handler arms hardware breakpoint slots 1–3 on all guard compares for that call site; at each compare trap the CPU flags are forced to pass and execution continues after the compare, so every guarded check takes the licensed path.
 5. No executable page is ever modified.
 
-The bypass table in `Sources/WTCSentinelBypass.h` covers both official Watusi 2.0 layouts:
+The bypass table in `Sources/WTCSentinelBypass.h` covers two specific official Watusi 2.0 binary layouts:
 
 - Sideload/LiveContainer variant (`0xf942d508`): 647 call sites, 698 guard compares
 - Jailbreak variant (`0xf9453908`): 649 call sites, 707 guard compares
 
-Other builds continue to use the Objective-C runtime hooks.
+These offsets, tables, and story-decryption values are binary-specific. A matching marketing version number does not guarantee a matching binary layout.
+
+## Compatibility
+
+- **Verified:** Regular WhatsApp (`net.whatsapp.WhatsApp`) with the official Watusi 2.0 sideload/LiveContainer `Watusi.dylib`.
+- **Included:** A separate Sentinel table for the official Watusi 2.0 jailbreak binary layout.
+- **Not verified or guaranteed:** Other Watusi releases or builds, other WhatsApp versions, and Watusi for WhatsApp Business (`net.whatsapp.WhatsAppBusiness`).
+
+Other combinations may load or partially work through the Objective-C hooks, but Sentinel-protected features can fail and a binary mismatch can crash the app. LiveContainer injection does not remove these binary-layout requirements. The jailbreak filter plist currently includes only `net.whatsapp.WhatsApp`.
 
 ## Download
 
@@ -81,7 +89,7 @@ Package the `.deb` files:
 
 Use an IPA signing tool that supports dylib injection, such as Feather/ESign on-device or Sideloadly on desktop.
 
-1. Import your Watusi IPA (1.0 or newer) for WhatsApp into the tool.
+1. Import a compatible Watusi IPA for regular WhatsApp. Version 2.0.3 is verified with the official Watusi 2.0 sideload build; other versions are untested.
 2. Choose **Inject Dylib** / **Tweak Injection** and select `WatusiCrack.dylib`. If your tool asks for a tweak package instead, use the matching `.deb`.
 3. Keep the original `Watusi.dylib` in the IPA; do not pre-patch it. Remove any older `WatusiCrack` entry from the injection list.
 4. Sign and install the IPA, then force-quit and relaunch WhatsApp.
@@ -90,7 +98,7 @@ The bundle path is `Payload/WhatsApp.app`, so the injected dylib must end up at 
 
 ## Use with LiveContainer
 
-1. Open LiveContainer, tap **+**, and import the Watusi IPA (1.0 or newer) for WhatsApp.
+1. Open LiveContainer, tap **+**, and import a compatible Watusi IPA for regular WhatsApp. Version 2.0.3 is verified with the official Watusi 2.0 sideload build; other versions, including Business builds, are untested.
 2. Open the app's menu and choose the tweak/dylib injection option.
 3. Import `WatusiCrack.dylib`. Delete any older WatusiCrack copies first so only one copy is loaded.
 4. Launch WhatsApp from LiveContainer. Force-quit LiveContainer and reopen it if you added the dylib while the app was running.

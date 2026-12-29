@@ -55,7 +55,7 @@ Author: devilAPI
 Section: Tweaks
 Priority: optional
 Installed-Size: $SIZE
-Description: WatusiCrack $VERSION dylib-only tweak for Watusi 1.0+ / WhatsApp
+Description: WatusiCrack $VERSION dylib-only tweak for specific Watusi 2.0 / regular WhatsApp binary layouts
 EOF
   chmod 0644 "$DATA_ROOT/DEBIAN/control"
 
