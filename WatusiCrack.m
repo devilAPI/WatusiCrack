@@ -279,6 +279,18 @@ static void WTCApplyBreakpointToAllThreads(void) {
 static void *WTCBreakpointWatcherThread(void *argument) {
     (void)argument;
     for (;;) {
+        if (!WTCBreakpointRunning) {
+            uintptr_t base = WTCFindWatusiBase();
+            if (base != 0) {
+                uint32_t variant = *(volatile uint32_t *)(base + WTC_SENTINEL_VARIANT_OFFSET);
+                if (variant == WTC_SENTINEL_VARIANT_SIDELOAD) {
+                    WTCWatusiBase = base;
+                    WTCBreakpointRunning = true;
+                } else {
+                    WTCBadVariantLogged = true;
+                }
+            }
+        }
         if (WTCBreakpointRunning) {
             task_set_exception_ports(mach_task_self(),
                 EXC_MASK_BREAKPOINT,
@@ -286,70 +298,54 @@ static void *WTCBreakpointWatcherThread(void *argument) {
                 EXCEPTION_DEFAULT,
                 ARM_THREAD_STATE64);
             WTCApplyBreakpointToAllThreads();
+            usleep(100000);
+        } else {
+            usleep(10000);
         }
-        usleep(100000);
     }
     return NULL;
 }
 
-static void WTCTryEnableHardwareBreakpoint(void) {
-    if (WTCBreakpointRunning) {
-        return;
-    }
-    uintptr_t base = WTCFindWatusiBase();
-    if (base == 0) {
-        return;
-    }
-    uint32_t variant = *(volatile uint32_t *)(base + WTC_SENTINEL_VARIANT_OFFSET);
-    if (variant != WTC_SENTINEL_VARIANT_SIDELOAD) {
-        WTCBadVariantLogged = true;
+static void WTCStartBreakpointService(void) {
+    if (WTCWatcherStarted) {
         return;
     }
 
-    if (WTCExceptionPort == MACH_PORT_NULL) {
-        mach_port_t port = MACH_PORT_NULL;
-        if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port) != KERN_SUCCESS) {
-            return;
-        }
-        if (mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) {
-            mach_port_destroy(mach_task_self(), port);
-            return;
-        }
-        WTCExceptionPort = port;
-        pthread_attr_t attributes;
-        pthread_attr_init(&attributes);
-        pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
-        pthread_t handlerThread;
-        int createResult = pthread_create(&handlerThread, &attributes, WTCExceptionHandlerThread, NULL);
+    mach_port_t port = MACH_PORT_NULL;
+    if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port) != KERN_SUCCESS) {
+        return;
+    }
+    if (mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) {
+        mach_port_destroy(mach_task_self(), port);
+        return;
+    }
+    WTCExceptionPort = port;
+
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    pthread_t handlerThread;
+    int createResult = pthread_create(&handlerThread, &attributes, WTCExceptionHandlerThread, NULL);
+    if (createResult != 0) {
+        mach_port_destroy(mach_task_self(), WTCExceptionPort);
+        WTCExceptionPort = MACH_PORT_NULL;
         pthread_attr_destroy(&attributes);
-        if (createResult != 0) {
-            mach_port_destroy(mach_task_self(), WTCExceptionPort);
-            WTCExceptionPort = MACH_PORT_NULL;
-            return;
-        }
-    }
-
-    if (task_set_exception_ports(mach_task_self(),
-            EXC_MASK_BREAKPOINT,
-            WTCExceptionPort,
-            EXCEPTION_DEFAULT,
-            ARM_THREAD_STATE64) != KERN_SUCCESS) {
         return;
     }
-
-    WTCWatusiBase = base;
-    WTCBreakpointRunning = true;
-    WTCApplyBreakpointToAllThreads();
-
-    if (!WTCWatcherStarted) {
+    pthread_t watcherThread;
+    if (pthread_create(&watcherThread, &attributes, WTCBreakpointWatcherThread, NULL) != 0) {
         WTCWatcherStarted = true;
-        pthread_attr_t attributes;
-        pthread_attr_init(&attributes);
-        pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
-        pthread_t watcherThread;
-        pthread_create(&watcherThread, &attributes, WTCBreakpointWatcherThread, NULL);
         pthread_attr_destroy(&attributes);
+        return;
     }
+    pthread_attr_destroy(&attributes);
+    WTCWatcherStarted = true;
+
+    task_set_exception_ports(mach_task_self(),
+        EXC_MASK_BREAKPOINT,
+        WTCExceptionPort,
+        EXCEPTION_DEFAULT,
+        ARM_THREAD_STATE64);
 }
 
 typedef struct {
@@ -448,7 +444,6 @@ static bool WTCForceFlagsStoreState(id store) {
 }
 
 static void WTCApplyFlagsState(void) {
-    WTCTryEnableHardwareBreakpoint();
     if (!WTCHooksInstalled) {
         return;
     }
@@ -996,7 +991,6 @@ static void WTCScheduleRetry(unsigned attempt) {
 }
 
 static void WTCTryInstallHooks(unsigned attempt) {
-    WTCTryEnableHardwareBreakpoint();
     const size_t specCount = sizeof(WTCHookSpecs) / sizeof(WTCHookSpecs[0]);
     size_t resolvedCount = 0;
     size_t missingCount = 0;
@@ -1064,13 +1058,13 @@ static void WTCTryInstallHooks(unsigned attempt) {
 static void WTCImageAdded(const struct mach_header *header, intptr_t slide) {
     (void)header;
     (void)slide;
-    WTCTryEnableHardwareBreakpoint();
     dispatch_async(dispatch_get_main_queue(), ^{
         WTCTryInstallHooks(0);
     });
 }
 
 __attribute__((constructor)) static void WTCInitializeCrack(void) {
+    WTCStartBreakpointService();
     WTCTryInstallHooks(0);
     _dyld_register_func_for_add_image(WTCImageAdded);
 
