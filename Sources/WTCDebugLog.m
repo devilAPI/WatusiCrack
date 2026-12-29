@@ -43,7 +43,8 @@ void WTCDiagLog(NSString *format, ...) {
     if (message == nil) {
         return;
     }
-    NSLog(@"[WatusiCrackDiag] %@", message);
+    // Only log to the file: NSLog can call back into Watusi's obfuscated hooks
+    // and deadlock/abort when a font completion block is running.
 
     WTCDiagPreparePath();
     if (WTCDiagFilePath == NULL) {

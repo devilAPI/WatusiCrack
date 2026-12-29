@@ -260,7 +260,6 @@ static void WTCGoogleLoadWithCompletion(id self, SEL command, id completion) {
         return;
     }
     id wrapped = [^(id error) {
-        WTCDiagLog(@"catalog load finished (%s)", error != nil ? "error" : "ok");
         if (completion != NULL) {
             ((void (*)(id))completion)(error);
         }
