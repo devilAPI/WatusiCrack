@@ -27,7 +27,7 @@ Instead, `WTCSentinelService` uses ARM64 debug registers:
 1. A Mach exception handler and watcher thread are started at load.
 2. Hardware breakpoint slot 0 traps every call to the Sentinel helper (`Watusi.dylib + 0x45259c`).
 3. The helper is never executed: the handler skips it and returns `0` (or, for the story-viewer class-name keystream seeds `0x1be4d23f1645d528`–`b`, the known-correct keystream that decrypts `WAStatusViewerViewController` — running the decoyed helper would turn that name into garbage and silently abort the presenter).
-4. At each compare trap the CPU flags are forced to pass and execution continues after the compare, so every guarded check takes the licensed path.
+4. At the skip the handler arms hardware breakpoint slots 1–3 on all guard compares for that call site; at each compare trap the CPU flags are forced to pass and execution continues after the compare, so every guarded check takes the licensed path.
 5. No executable page is ever modified.
 
 The bypass table in `Sources/WTCSentinelBypass.h` covers both official Watusi 2.0 layouts:

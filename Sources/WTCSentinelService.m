@@ -216,7 +216,7 @@ static void *WTCExceptionHandlerThread(void *argument) {
                 const WTCSentinelBypassEntry *returnEntry = offset != 0 ? WTCSentinelBypassLookup(offset) : NULL;
                 const WTCSentinelBypassEntry *compareEntry = offset != 0 ? WTCSentinelBypassEntryForCompare(offset) : NULL;
 
-                if (pc == helper) {
+                if (pc == helper || pc == helper + 4) {
                     // Never run the real helper: its side effects and lock
                     // contention on guard-heavy paths (like message sending)
                     // regress behavior that worked when the helper was fully
@@ -225,6 +225,10 @@ static void *WTCExceptionHandlerThread(void *argument) {
                     // that need a real value are the story class-name
                     // keystream seeds, served from the known-correct table.
                     uint64_t seed = state.__x[0];
+                    const WTCSentinelBypassEntry *entry = NULL;
+                    if (state.__lr > base && (state.__lr - base) <= 0xffffffffULL) {
+                        entry = WTCSentinelBypassLookup((uint32_t)(state.__lr - base));
+                    }
                     if (seed >= WTC_SENTINEL_STORY_SEED_BASE && seed < WTC_SENTINEL_STORY_SEED_BASE + 4) {
                         state.__x[0] = WTCStoryKeystream[seed - WTC_SENTINEL_STORY_SEED_BASE];
                         WTCStoryKeystreamServedCount++;
@@ -232,21 +236,12 @@ static void *WTCExceptionHandlerThread(void *argument) {
                         state.__x[0] = 0;
                     }
                     state.__pc = state.__lr;
-                    if (WTCSetThreadDebugState(thread, helper, 0, NULL, 0) &&
-                        thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
-                        replyCode = KERN_SUCCESS;
-                    }
-                } else if (pc == helper + 4) {
-                    // First instruction already executed: skip the rest of the
-                    // helper and return zero as well.
-                    state.__x[0] = 0;
-                    state.__pc = state.__lr;
-                    if (WTCSetThreadDebugState(thread, helper, 0, NULL, 0) &&
+                    if (WTCSetThreadDebugState(thread, helper, 0, entry, 0) &&
                         thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
                         replyCode = KERN_SUCCESS;
                     }
                 } else if (returnEntry != NULL) {
-                    // Stale return trap (helper no longer runs): just restore
+                    // Stale return trap (the helper no longer runs): restore
                     // the helper entry breakpoint and continue.
                     if (WTCSetThreadDebugState(thread, helper, 0, returnEntry, 0)) {
                         replyCode = KERN_SUCCESS;
