@@ -167,14 +167,12 @@ static void *WTCExceptionHandlerThread(void *argument) {
                     haveDebugState = true;
                 }
 
-                if (pc == helper || pc == helper + 4) {
+                if (pc == helper) {
                     uint64_t lr = state.__lr;
                     const WTCSentinelBypassEntry *entry = NULL;
                     if (lr > base && (lr - base) <= 0xffffffffULL) {
                         entry = WTCSentinelBypassLookup((uint32_t)(lr - base));
                     }
-                    state.__x[0] = 0;
-                    state.__pc = lr;
                     if (haveDebugState) {
                         for (int slot = 1; slot <= WTC_MAX_COMPARE_SLOTS; slot++) {
                             debugState.__bvr[slot] = 0;
@@ -193,9 +191,26 @@ static void *WTCExceptionHandlerThread(void *argument) {
                                 }
                             }
                         }
+                        // Move slot 0 to the helper's return address so the real
+                        // helper executes (including its keystream/decryption role)
+                        // and we trap again when control returns to the caller.
+                        debugState.__bvr[0] = lr;
+                        debugState.__bcr[0] = 0x1e5u;
                         thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT);
+                        replyCode = KERN_SUCCESS;
+                    } else {
+                        state.__x[0] = 0;
+                        state.__pc = lr;
+                        if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
+                            replyCode = KERN_SUCCESS;
+                        }
                     }
-                    if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
+                } else if (haveDebugState && (debugState.__bcr[0] & 1u) != 0 && debugState.__bvr[0] == pc) {
+                    // Returned from the Sentinel helper; restore slot 0 to the
+                    // helper entry for the next call and let the caller continue.
+                    debugState.__bvr[0] = helper;
+                    debugState.__bcr[0] = 0x1e5u;
+                    if (thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT) == KERN_SUCCESS) {
                         replyCode = KERN_SUCCESS;
                     }
                 } else if (haveDebugState) {
@@ -277,7 +292,7 @@ static void WTCApplyBreakpointToThread(thread_t thread) {
         return;
     }
     uint64_t breakpoint = (uint64_t)WTCWatusiBase + WTC_SENTINEL_HELPER_OFFSET;
-    if (debugState.__bvr[0] == breakpoint && (debugState.__bcr[0] & 1u) != 0) {
+    if ((debugState.__bcr[0] & 1u) != 0) {
         if (suspended) {
             thread_resume(thread);
         }
