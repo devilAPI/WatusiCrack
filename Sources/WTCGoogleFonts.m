@@ -24,7 +24,9 @@
 // Watusi's own importer.
 
 static NSString *const WTCGoogleStyleSheetURL = @"https://fonts.googleapis.com/css2?family=%@&display=swap";
-static NSString *const WTCGoogleFontsUserAgent = @"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+// A plain browser User-Agent yields TrueType files; mobile agents get woff2,
+// which Watusi's importer rejects.
+static NSString *const WTCGoogleFontsUserAgent = @"Mozilla/5.0";
 
 typedef void (^WTCGoogleFontFilesCompletion)(NSDictionary *files, NSError *error);
 
@@ -130,11 +132,15 @@ static void WTCGoogleFetchStyleMap(NSURLSession *session, NSString *family, NSAr
         [tuples addObject:tuple];
     }
 
-    NSString *encodedFamily = [family stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
-    NSString *urlString = [NSString stringWithFormat:WTCGoogleStyleSheetURL, encodedFamily];
+    // css2 expects the axis tuples as part of the family segment:
+    // family=Roboto:ital,wght@0,400;0,700;1,400
+    NSMutableCharacterSet *familyCharacters = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
+    [familyCharacters removeCharactersInString:@"&=?#:+;@,"];
+    NSString *encodedFamily = [family stringByAddingPercentEncodingWithAllowedCharacters:familyCharacters];
     if (tuples.count > 0) {
-        urlString = [urlString stringByAppendingFormat:@"&ital,wght@%@", [tuples componentsJoinedByString:@";"]];
+        encodedFamily = [encodedFamily stringByAppendingFormat:@":ital,wght@%@", [tuples componentsJoinedByString:@";"]];
     }
+    NSString *urlString = [NSString stringWithFormat:WTCGoogleStyleSheetURL, encodedFamily];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlString]
                                                            cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                        timeoutInterval:30];
