@@ -244,6 +244,12 @@ static void WTCGoogleFetchFiles(NSString *family, NSArray<NSString *> *variants,
 // the UI; once disabled the original install path runs untouched.
 static bool WTCGoogleFontFallbackDisabled = false;
 
+// Reference counting note: Watusi methods can run under Sentinel obfuscation,
+// which hides the real retain count. The originals copy/retain stack arguments
+// while the block only releases what it owns, so an argument block can arrive
+// already released. Format only __strong scalars in blocks that outlive the
+// call and never read object arguments back out of a stored block.
+
 // Diagnostic wrapper for FRGoogleFontCatalog -loadWithCompletion:. Logs the
 // catalog outcome so a failing font list can be identified from the log file.
 static void WTCGoogleLoadWithCompletion(id self, SEL command, id completion) {
@@ -254,11 +260,7 @@ static void WTCGoogleLoadWithCompletion(id self, SEL command, id completion) {
         return;
     }
     id wrapped = [^(id error) {
-        if (error != nil) {
-            WTCDiagLog(@"catalog load finished with error: %@", error);
-        } else {
-            WTCDiagLog(@"catalog load finished without error");
-        }
+        WTCDiagLog(@"catalog load finished (%s)", error != nil ? "error" : "ok");
         if (completion != NULL) {
             ((void (*)(id))completion)(error);
         }
