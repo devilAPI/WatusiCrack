@@ -43,6 +43,7 @@ typedef struct {
 #pragma pack(pop)
 
 #define WTC_EXCEPTION_RAISE_ID 2401
+#define WTC_MAX_COMPARE_SLOTS 3
 
 static mach_port_t WTCExceptionPort = MACH_PORT_NULL;
 static uintptr_t WTCWatusiBase = 0;
@@ -108,6 +109,27 @@ static const WTCSentinelBypassEntry *WTCSentinelBypassLookup(uint32_t lrOffset) 
     return NULL;
 }
 
+static const WTCSentinelBypassEntry *WTCSentinelBypassEntryForCompare(uint32_t compareOffset) {
+    for (size_t entryIndex = 0; entryIndex < WTCSentinelBypassCount; entryIndex++) {
+        const WTCSentinelBypassEntry *entry = &WTCSentinelBypassEntries[entryIndex];
+        for (uint32_t index = 0; index < entry->compareCount && index < 4; index++) {
+            if (entry->compareOffset[index] == compareOffset) {
+                return entry;
+            }
+        }
+    }
+    return NULL;
+}
+
+static bool WTCCompareAlreadyArmed(const arm_debug_state64_t *debugState, uint64_t base, uint32_t compareOffset) {
+    for (int slot = 1; slot <= WTC_MAX_COMPARE_SLOTS; slot++) {
+        if ((debugState->__bcr[slot] & 1u) != 0 && debugState->__bvr[slot] == base + compareOffset) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void WTCReplyToException(WTCExceptionRequest *request, kern_return_t code) {
     if (request == NULL) {
         return;
@@ -162,49 +184,87 @@ static void *WTCExceptionHandlerThread(void *argument) {
                 uint64_t base = (uint64_t)WTCWatusiBase;
                 uint64_t helper = base + WTC_SENTINEL_HELPER_OFFSET;
                 uint64_t pc = state.__pc;
+                arm_debug_state64_t debugState;
+                bool haveDebugState = false;
+                mach_msg_type_number_t debugCount = ARM_DEBUG_STATE64_COUNT;
+                if (thread_get_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, &debugCount) == KERN_SUCCESS) {
+                    haveDebugState = true;
+                }
+
                 if (pc == helper || pc == helper + 4) {
                     uint64_t lr = state.__lr;
                     const WTCSentinelBypassEntry *entry = NULL;
                     if (lr > base && (lr - base) <= 0xffffffffULL) {
                         entry = WTCSentinelBypassLookup((uint32_t)(lr - base));
                     }
-                    bool changed = false;
-                    if (entry != NULL && entry->kind == 1) {
-                        state.__pc = base + entry->resumeOffset;
-                        uint32_t cpsr = (uint32_t)state.__cpsr;
-                        cpsr = (cpsr & ~0xF0000000u) | 0x60000000u;
-                        state.__cpsr = cpsr;
-                        changed = true;
-                    } else if (entry != NULL && entry->kind == 2) {
-                        state.__x[0] = 0;
-                        state.__pc = lr;
-                        changed = true;
-                        arm_debug_state64_t debugState;
-                        mach_msg_type_number_t debugCount = ARM_DEBUG_STATE64_COUNT;
-                        if (thread_get_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, &debugCount) == KERN_SUCCESS) {
-                            debugState.__bvr[1] = base + entry->compareOffset;
-                            debugState.__bcr[1] = 0x1e5u;
-                            thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT);
+                    state.__x[0] = 0;
+                    state.__pc = lr;
+                    if (haveDebugState) {
+                        for (int slot = 1; slot <= WTC_MAX_COMPARE_SLOTS; slot++) {
+                            debugState.__bvr[slot] = 0;
+                            debugState.__bcr[slot] = 0;
                         }
-                    } else {
-                        state.__pc = lr;
-                        changed = true;
+                        if (entry != NULL) {
+                            uint32_t armCount = entry->compareCount;
+                            if (armCount > WTC_MAX_COMPARE_SLOTS) {
+                                armCount = WTC_MAX_COMPARE_SLOTS;
+                            }
+                            for (uint32_t index = 0; index < armCount; index++) {
+                                uint32_t offset = entry->compareOffset[index];
+                                if (offset != 0) {
+                                    debugState.__bvr[1 + index] = base + offset;
+                                    debugState.__bcr[1 + index] = 0x1e5u;
+                                }
+                            }
+                        }
+                        thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT);
                     }
-                    if (changed && thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
+                    if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
                         replyCode = KERN_SUCCESS;
                     }
-                } else {
-                    arm_debug_state64_t debugState;
-                    mach_msg_type_number_t debugCount = ARM_DEBUG_STATE64_COUNT;
-                    if (thread_get_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, &debugCount) == KERN_SUCCESS &&
-                        (debugState.__bcr[1] & 1u) != 0 &&
-                        debugState.__bvr[1] == pc) {
+                } else if (haveDebugState) {
+                    int matchedSlot = 0;
+                    for (int slot = 1; slot <= WTC_MAX_COMPARE_SLOTS; slot++) {
+                        if ((debugState.__bcr[slot] & 1u) != 0 && debugState.__bvr[slot] == pc) {
+                            matchedSlot = slot;
+                            break;
+                        }
+                    }
+                    if (matchedSlot != 0) {
                         uint32_t cpsr = (uint32_t)state.__cpsr;
                         cpsr = (cpsr & ~0xF0000000u) | 0x60000000u;
                         state.__cpsr = cpsr;
                         state.__pc = pc + 4;
-                        debugState.__bvr[1] = 0;
-                        debugState.__bcr[1] = 0;
+                        debugState.__bvr[matchedSlot] = 0;
+                        debugState.__bcr[matchedSlot] = 0;
+
+                        if (pc >= base && (pc - base) <= 0xffffffffULL) {
+                            const WTCSentinelBypassEntry *entry = WTCSentinelBypassEntryForCompare((uint32_t)(pc - base));
+                            if (entry != NULL) {
+                                for (uint32_t index = 0; index < entry->compareCount; index++) {
+                                    uint32_t offset = entry->compareOffset[index];
+                                    if (offset == 0 || offset == (uint32_t)(pc - base)) {
+                                        continue;
+                                    }
+                                    if (WTCCompareAlreadyArmed(&debugState, base, offset)) {
+                                        continue;
+                                    }
+                                    int freeSlot = 0;
+                                    for (int slot = 1; slot <= WTC_MAX_COMPARE_SLOTS; slot++) {
+                                        if ((debugState.__bcr[slot] & 1u) == 0) {
+                                            freeSlot = slot;
+                                            break;
+                                        }
+                                    }
+                                    if (freeSlot == 0) {
+                                        break;
+                                    }
+                                    debugState.__bvr[freeSlot] = base + offset;
+                                    debugState.__bcr[freeSlot] = 0x1e5u;
+                                }
+                            }
+                        }
+
                         thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&debugState, ARM_DEBUG_STATE64_COUNT);
                         if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
                             replyCode = KERN_SUCCESS;
