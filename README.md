@@ -74,6 +74,22 @@ The app bundle is `Payload/WhatsApp.app`, so the injected dylib should end up at
 3. Import `WatusiCrack.dylib`. Delete any older WatusiCrack copies first so only one copy is loaded.
 4. Launch WhatsApp from LiveContainer. Force-quit LiveContainer and reopen it if you added the dylib while the app was running.
 
+## Non-jailbroken / LiveContainer: Sentinel patch
+
+On non-jailbroken iOS (including iOS 26 under LiveContainer), Watusi 2.0's Sentinel guard comparisons cannot be patched in memory: modifying `Watusi.dylib` executable pages causes a code-signing `Invalid Page` termination. Patch the matching `Watusi.dylib` on disk and re-sign it before injecting it instead:
+
+```sh
+python3 scripts/patch-watusi.py /path/to/Watusi.dylib -o Watusi.patched.dylib
+# signs with ldid or codesign automatically when available; otherwise:
+ldid -S -Cadhoc -Hsha256 Watusi.patched.dylib
+# or on macOS:
+codesign --force --sign - --timestamp=none Watusi.patched.dylib
+```
+
+The script verifies every expected instruction against the Watusi 2.0 sideload (`0xf942d508`) or jailbreak (`0xf9453908`) layout and refuses to touch mismatched builds. It patches the Sentinel helper and the guard comparisons in `scripts/sentinel-patches.txt`. Put the signed patched `Watusi.dylib` in `Payload/WhatsApp.app/` (replacing the original) before signing/installing the IPA, and keep `WatusiCrack.dylib` injected as well for licence UI, settings and hidden-chat hooks.
+
+`WatusiCrack.m` also installs standalone `WSHiddenChatsPredicates` hooks (`hiddenChatJIDs`, `hiddenStatusChatsFilterPredicate`, `setHiddenJIDsProvider:`) so hidden chats stay filtered even if those Sentinel guards are not bypassed.
+
 ## Install a `.deb` (jailbroken devices)
 
 Install the package with Sileo, Zebra, Filza, or `dpkg`, then relaunch WhatsApp:

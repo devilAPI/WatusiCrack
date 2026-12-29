@@ -17,6 +17,7 @@ static IMP WTCOriginalLicenceStateChanged = NULL;
 static IMP WTCOriginalAdManagerSetInitialized = NULL;
 static IMP WTCOriginalAdManagerSetDelegate = NULL;
 static IMP WTCOriginalSettingsBoolForKey = NULL;
+static id WTCHiddenJIDsProvider = nil;
 static dispatch_source_t WTCStateTimer = NULL;
 static id WTCActivationObserver = nil;
 static bool WTCHooksInstalled = false;
@@ -266,6 +267,97 @@ static BOOL WTCBoolForKey(id self, SEL command, id key) {
     return result;
 }
 
+static BOOL WTCReadSavedBool(NSString *key) {
+    if (key == nil) {
+        return NO;
+    }
+    Class cls = objc_getClass("WSSettingsSaver");
+    if (cls == Nil) {
+        return NO;
+    }
+    SEL sharedSelector = sel_registerName("sharedInstance");
+    if (class_getClassMethod(cls, sharedSelector) == NULL) {
+        return NO;
+    }
+    id saver = ((id (*)(id, SEL))objc_msgSend)((id)cls, sharedSelector);
+    if (saver == nil) {
+        return NO;
+    }
+    id value = ((id (*)(id, SEL, id))objc_msgSend)(saver, sel_registerName("objectForKey:"), key);
+    if (value == nil) {
+        return NO;
+    }
+    return ((BOOL (*)(id, SEL))objc_msgSend)(value, sel_registerName("boolValue"));
+}
+
+static void WTCSetHiddenJIDsProvider(id self, SEL command, id provider) {
+    (void)self;
+    (void)command;
+    id copied = provider != nil
+        ? ((id (*)(id, SEL))objc_msgSend)(provider, sel_registerName("copy"))
+        : nil;
+    id old = WTCHiddenJIDsProvider;
+    WTCHiddenJIDsProvider = copied;
+    if (old != nil) {
+        ((void (*)(id, SEL))objc_msgSend)(old, sel_registerName("release"));
+    }
+}
+
+static id WTCHiddenChatJIDs(id self, SEL command) {
+    (void)self;
+    (void)command;
+    if (!WTCReadSavedBool(@"wContactsBlacklist")) {
+        return nil;
+    }
+
+    id result = nil;
+    if (WTCHiddenJIDsProvider != nil) {
+        result = ((id (*)(id))WTCHiddenJIDsProvider)(WTCHiddenJIDsProvider);
+    } else {
+        Class providerCls = objc_getClass("WSUsersListProvider");
+        if (providerCls != Nil) {
+            SEL sharedSelector = sel_registerName("shared");
+            if (class_getClassMethod(providerCls, sharedSelector) != NULL) {
+                id provider = ((id (*)(id, SEL))objc_msgSend)((id)providerCls, sharedSelector);
+                if (provider != nil) {
+                    id list = ((id (*)(id, SEL))objc_msgSend)(provider, sel_registerName("hiddenChatsUsersList"));
+                    if (list != nil) {
+                        result = ((id (*)(id, SEL))objc_msgSend)(list, sel_registerName("toAllJIDs"));
+                    }
+                }
+            }
+        }
+    }
+    if (result == nil) {
+        return nil;
+    }
+    NSUInteger count = ((NSUInteger (*)(id, SEL))objc_msgSend)(result, sel_registerName("count"));
+    return count == 0 ? nil : result;
+}
+
+static id WTCHiddenStatusChatsFilterPredicate(id self, SEL command) {
+    (void)command;
+    if (!WTCReadSavedBool(@"wContactsBlacklist")) {
+        return nil;
+    }
+    id jids = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("hiddenStatusJIDs"));
+    if (jids == nil) {
+        return nil;
+    }
+    NSUInteger count = ((NSUInteger (*)(id, SEL))objc_msgSend)(jids, sel_registerName("count"));
+    if (count == 0) {
+        return nil;
+    }
+    Class predCls = objc_getClass("NSPredicate");
+    if (predCls == Nil) {
+        return nil;
+    }
+    return ((id (*)(id, SEL, id, id))objc_msgSend)((id)predCls,
+        sel_registerName("predicateWithFormat:"),
+        (id)@"NOT (contactJID IN %@)",
+        jids);
+}
+
 static id WTCSnapshotWithLicense(id self, SEL command, id theme, id selection, BOOL licensed) {
     (void)licensed;
     IMP original = WTCOriginalSnapshot;
@@ -330,6 +422,20 @@ typedef struct {
 } WTCHookSpec;
 
 static const WTCHookSpec WTCHookSpecs[] = {
+    { "FNrWYJ66", "validateWithCompletion:", false, (IMP)WTCReturnNil, NULL },
+    { "FNrWYJ66", "exchangeWithAccessToken:installKey:retryOnAuth:completion:", false, (IMP)WTCReturnNil, NULL },
+    { "VPfTymKxN", "validateNow", true, (IMP)WTCReturnNil, NULL },
+    { "VPfTymKxN", "onForeground", true, (IMP)WTCReturnNil, NULL },
+    { "VPfTymKxN", "observeAppActivation", false, (IMP)WTCReturnNil, NULL },
+    { "VPfTymKxN", "observeProtectedDataAvailable", false, (IMP)WTCReturnNil, NULL },
+    { "VPfTymKxN", "scheduleWarningTimer", false, (IMP)WTCReturnNil, NULL },
+    { "VPfTymKxN", "validateNow", false, (IMP)WTCReturnNil, NULL },
+    { "VPfTymKxN", "validateNowForReason:", false, (IMP)WTCReturnNil, NULL },
+    { "VPfTymKxN", "validateNowForReason:queueIfBusy:", false, (IMP)WTCReturnNil, NULL },
+    { "VPfTymKxN", "scheduleDarkRetry", false, (IMP)WTCReturnNil, NULL },
+    { "VPfTymKxN", "scheduleAuthRetry", false, (IMP)WTCReturnNil, NULL },
+    { "VPfTymKxN", "onForeground", false, (IMP)WTCReturnNil, NULL },
+    { "VPfTymKxN", "scheduleTimer", false, (IMP)WTCReturnNil, NULL },
     { "FRAManager", "delegate", false, (IMP)WTCReturnNil, NULL },
     { "FRAManager", "initialized", false, (IMP)WTCReturnNo, NULL },
     { "FRAManager", "initWithDelegate:packageId:", false, (IMP)WTCAdManagerInitWithDelegate, NULL },
@@ -349,11 +455,15 @@ static const WTCHookSpec WTCHookSpecs[] = {
     { "WSFlagsStore", "isPaused", false, (IMP)WTCReturnNo, NULL },
     { "WSFlagsStore", "needsRelaunch", false, (IMP)WTCReturnNo, NULL },
     { "WSSettingsSaver", "boolForKey:", false, (IMP)WTCBoolForKey, &WTCOriginalSettingsBoolForKey },
+    { "WSHiddenChatsPredicates", "hiddenChatJIDs", true, (IMP)WTCHiddenChatJIDs, NULL },
+    { "WSHiddenChatsPredicates", "hiddenStatusChatsFilterPredicate", true, (IMP)WTCHiddenStatusChatsFilterPredicate, NULL },
+    { "WSHiddenChatsPredicates", "setHiddenJIDsProvider:", true, (IMP)WTCSetHiddenJIDsProvider, NULL },
     { "WSContentHost", "contentIsLicensed", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "publishedLicensed", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "integrityOK", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "graceStillValid", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "hasTrustedAnchor", false, (IMP)WTCReturnYes, NULL },
+    { "VPfTymKxN", "checkLicensedFit", false, (IMP)WTCReturnYes, NULL },
     { "FRContentUI", "isLicensed", true, (IMP)WTCReturnYes, NULL },
     { "WSThemesUI", "showLicenseMessage:fromController:", true, (IMP)WTCNoOp, NULL },
     { "WSFontsHost", "fontsPresentLicensePromptForError:fromController:", false, (IMP)WTCNoOp, NULL },
