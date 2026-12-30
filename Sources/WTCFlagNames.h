@@ -11,4 +11,7 @@
 // code from the embedded AB-prop catalogue, or nil when the code is unknown.
 NSString *WTCFlagNameForCode(uint32_t code);
 
+// The embedded JSON table as raw UTF-8 data, used to build the offline pack.
+NSData *WTCFlagNamesEmbeddedJSON(void);
+
 #endif

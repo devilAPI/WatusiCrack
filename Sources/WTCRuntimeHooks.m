@@ -12,6 +12,7 @@
 
 #import "WTCRuntimeHooks.h"
 #import "WTCGoogleFonts.h"
+#import "WTCFlagPack.h"
 #import "WTCFlagNames.h"
 
 static IMP WTCOriginalSnapshot = NULL;
@@ -492,6 +493,18 @@ static id WTCFlagName(id self, SEL command) {
     return fallback != nil ? (id)fallback : name;
 }
 
+static id WTCFlagPackOpenNamePack(id self, SEL command) {
+    (void)self;
+    (void)command;
+    return WTCFlagPack();
+}
+
+static id WTCFlagPackSHA256Value(id self, SEL command) {
+    (void)self;
+    (void)command;
+    return WTCFlagPackSHA256();
+}
+
 static bool WTCWriteBooleanIvar(id object, Class cls, const char *name, uint8_t value) {
     if (object == nil || cls == Nil || name == NULL) {
         return false;
@@ -562,6 +575,12 @@ static const WTCHookSpec WTCHookSpecs[] = {
     { "WSSettingsHost", "settingsKeyIsLocked:", false, (IMP)WTCReturnNo, NULL },
     { "WSFlagsCloudHost", "flagsIsLicensed", false, (IMP)WTCReturnYes, NULL },
     { "WSFlagsCloudHost", "flagsValuesEnabled", false, (IMP)WTCReturnYes, NULL },
+    { "FRFlagsCloud", "openNamePack", false, (IMP)WTCFlagPackOpenNamePack, NULL },
+    { "FRFlagsCloud", "packSHA256", false, (IMP)WTCFlagPackSHA256Value, NULL },
+    { "FRFlagsCloud", "namesSettled", false, (IMP)WTCReturnYes, NULL },
+    { "FRFlagsCloud", "prepare", false, (IMP)WTCNoOp, NULL },
+    { "FRFlagsCloud", "openRefreshing:", false, (IMP)WTCNoOp, NULL },
+    { "FRFlagsCloud", "refreshIfDue:", false, (IMP)WTCNoOp, NULL },
     { "WSFlagsStore", "isEnabled", false, (IMP)WTCReturnYes, NULL },
     { "WSFlagsStore", "isActive", false, (IMP)WTCReturnYes, NULL },
     { "WSFlagsStore", "isPaused", false, (IMP)WTCReturnNo, NULL },
@@ -704,6 +723,7 @@ static void WTCImageAdded(const struct mach_header *header, intptr_t slide) {
 void WTCStartRuntimeHooks(void) {
     WTCTryInstallHooks(0);
     _dyld_register_func_for_add_image(WTCImageAdded);
+    WTCFlagPackStart();
 
     dispatch_queue_t queue = dispatch_queue_create("com.devilapi.watusicrack.state", DISPATCH_QUEUE_SERIAL);
     WTCStateTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
@@ -724,6 +744,7 @@ void WTCStartRuntimeHooks(void) {
                         (void)note;
                         WTCAppActive = true;
                         WTCApplyFlagsState();
+                        WTCFlagPackCheckForUpdates(NO);
                     }];
         if (!WTCHooksInstalled) {
             WTCTryInstallHooks(0);

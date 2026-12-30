@@ -4,7 +4,7 @@
 
 Dylib-only runtime bypass for specific **Watusi 2.0** binary layouts running inside regular WhatsApp (`net.whatsapp.WhatsApp`) or WhatsApp Business (`net.whatsapp.WhatsAppSMB`), including non-jailbroken iOS 26 / LiveContainer setups.
 
-- **Version:** 2.1.1
+- **Version:** 2.1.2
 - **Verified target:** Regular WhatsApp with the official Watusi 2.0 sideload/LiveContainer binary, arm64
 - **Minimum iOS:** 15.5 (build target, not a compatibility guarantee)
 - **Install name:** `@executable_path/WatusiCrack.dylib`
@@ -53,7 +53,18 @@ Watusi's font list is public, but the font *files* come from an endpoint that re
 
 ## Flag names
 
-Watusi's **WhatsApp Flags** screen normally downloads human-readable flag names from its licensed cloud pack; without that pack every entry falls back to `Flag #<code>`. WatusiCrack hooks `WSFlagInfo -name` to keep any name Watusi has and otherwise return WhatsApp's own identifier for the config code from an embedded catalogue (3,353 AB-prop codes from WhatsApp Web's `WAWebABPropsConfigs`). This is an offline fallback and does not replace Watusi's cloud names when they are present.
+Watusi's **WhatsApp Flags** screen normally downloads a signed name pack from its licensed cloud service; without that pack the catalogue is empty or entries fall back to `Flag #<code>`. WatusiCrack suppresses Watusi's own cloud refresh and feeds Watusi's `WSFlagsCatalog` parser a compatible pack through `FRFlagsCloud -openNamePack`, `-packSHA256` and `-namesSettled`, so the Flags screen is populated with human-readable names, types and default values.
+
+The pack is hosted in this repository and can be updated without rebuilding the dylib:
+
+`https://raw.githubusercontent.com/devilAPI/WatusiCrack/main/data/flag-names.json`
+
+- The current data set contains **3,356** AB-prop entries (types and defaults from WhatsApp Web's `WAWebABPropsConfigs` / `WAWebGroupABPropsConfigs`). Flat `code -> name` JSON is also accepted and normalized. iOS-only codes that are not in the web-derived table still display `Flag #<code>` until added to `data/flag-names.json`.
+- The embedded pack is generated from `data/flag-names.json` and used as the offline fallback when no cache exists.
+- At launch/foreground the latest pack is checked with a conditional GitHub raw request (`If-None-Match`/ETag), throttled to once every 5 minutes, with no overlapping requests. Checks on app activation are skipped while the interval is still fresh.
+- The downloaded pack is stored atomically as `flags-pack.json` (and `flags-pack-meta.json`) under `Application Support/WatusiCrack/`. The cached copy is loaded synchronously at launch.
+- Pack changes are detected with a canonical SHA-256 comparison. `FRFlagsCloudNamesDidChangeNotification` is posted only when the content actually changes, so Watusi reloads the Flags catalogue only on real updates. Unchanged checks and offline failures do not trigger reloads.
+- `WSFlagInfo -name` remains hooked as a fallback to keep any name Watusi has and otherwise return the identifier for the config code from the embedded pack.
 
 ## Download
 
@@ -84,7 +95,7 @@ IOS_SDK=/path/to/iPhoneOS.sdk LDID=/path/to/ldid ./build.sh
 Package the `.deb` files:
 
 ```sh
-./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.1.1
+./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.1.2
 ```
 
 ## CI
@@ -127,9 +138,10 @@ The package places `WatusiCrack.dylib` and its filter plist in `Library/MobileSu
 - `Sources/WatusiCrack.m` — dylib constructor
 - `Sources/WTCSentinelService.{h,m}` — hardware-breakpoint Mach exception service
 - `Sources/WTCSentinelBypass.h` — generated Sentinel call-site/compare table
-- `Sources/WTCRuntimeHooks.{h,m}` — licence, settings, privacy and UI hooks
-- `Sources/WTCFlagNames.{h,m}` — offline flag-name lookup for `WSFlagInfo -name`
-- `Sources/WTCFlagNamesData.h` — generated embedded AB-prop name table
-- `data/flag-names.json` — source table (code → WhatsApp flag identifier)
-- `scripts/gen_flag_names.py` — regenerates `Sources/WTCFlagNamesData.h`
+- `Sources/WTCRuntimeHooks.{h,m}` — licence, settings, privacy, UI and flags-cloud hooks
+- `Sources/WTCFlagPack.{h,m}` — synthetic flag pack, GitHub download, ETag cache and throttled refresh
+- `Sources/WTCFlagNames.{h,m}` — offline flag-name lookup and embedded pack access
+- `Sources/WTCFlagNamesData.h` — generated embedded flag pack (3,356 entries)
+- `data/flag-names.json` — GitHub-hosted rich flag pack source (`flags` map of `t`/`n`/`d` entries)
+- `scripts/gen_flag_names.py` — regenerates `Sources/WTCFlagNamesData.h` from the pack (flat or rich JSON)
 - `scripts/package-deb.sh` — rootful/rootless `.deb` packager

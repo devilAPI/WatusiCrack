@@ -19,15 +19,27 @@ static NSDictionary *WTCFlagNamesDictionary(void) {
         if (![parsed isKindOfClass:[NSDictionary class]]) {
             return;
         }
-        NSDictionary *source = (NSDictionary *)parsed;
+        NSDictionary *root = (NSDictionary *)parsed;
+        NSDictionary *source = root;
+        id rawFlags = root[@"flags"];
+        if ([rawFlags isKindOfClass:[NSDictionary class]]) {
+            source = (NSDictionary *)rawFlags;
+        }
         NSMutableDictionary *table = [[NSMutableDictionary alloc] initWithCapacity:source.count];
         for (id rawKey in source) {
-            id rawValue = source[rawKey];
-            if (![rawKey isKindOfClass:[NSString class]] ||
-                ![rawValue isKindOfClass:[NSString class]]) {
+            if (![rawKey isKindOfClass:[NSString class]]) {
                 continue;
             }
-            NSString *name = (NSString *)rawValue;
+            id rawValue = source[rawKey];
+            NSString *name = nil;
+            if ([rawValue isKindOfClass:[NSString class]]) {
+                name = (NSString *)rawValue;
+            } else if ([rawValue isKindOfClass:[NSDictionary class]]) {
+                id rawName = ((NSDictionary *)rawValue)[@"n"];
+                if ([rawName isKindOfClass:[NSString class]]) {
+                    name = (NSString *)rawName;
+                }
+            }
             if (name.length == 0) {
                 continue;
             }
@@ -49,4 +61,9 @@ NSString *WTCFlagNameForCode(uint32_t code) {
     }
     id name = table[@(code)];
     return [name isKindOfClass:[NSString class]] ? (NSString *)name : nil;
+}
+
+NSData *WTCFlagNamesEmbeddedJSON(void) {
+    return [NSData dataWithBytes:WTCFlagNamesJSON
+                          length:sizeof(WTCFlagNamesJSON) - 1];
 }
