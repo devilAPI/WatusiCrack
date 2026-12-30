@@ -26,8 +26,12 @@
 // original, which is what made an earlier version recurse until the stack
 // overflowed.
 
-extern id objc_retain(id);
 extern void objc_release(id);
+// libsystem_blocks: promote a stack block to the heap (or retain an existing
+// heap block) and release it again. Blocks Watusi passes on the stack must be
+// copied - not merely retained - before any asynchronous use.
+extern void *_Block_copy(const void *);
+extern void _Block_release(const void *);
 
 static IMP WTCFontsOriginalIMP = NULL;
 
@@ -35,6 +39,9 @@ static IMP WTCFontsOriginalIMP = NULL;
 
 // Block layout: isa, flags|reserved, invoke, descriptor, captures... The
 // completion block has the URLSession handler shape (data, response, error).
+// The completion arrives as a stack block from Watusi's installFamily and is
+// promoted to the heap by the caller (WTCFontsSendRequestHook) via _Block_copy
+// before any asynchronous use; delivery releases that single reference.
 static void WTCFontsDeliver(id completion, NSData *data, NSError *error) {
     if (completion != nil) {
         void *invoke = ((void **)completion)[2];
@@ -42,7 +49,7 @@ static void WTCFontsDeliver(id completion, NSData *data, NSError *error) {
             ((void (*)(id, NSData *, NSURLResponse *, NSError *))invoke)(completion, data, nil, error);
         }
     }
-    objc_release(completion);
+    _Block_release(completion);
 }
 
 static NSError *WTCFontsError(void) {
@@ -371,7 +378,11 @@ static void WTCFontsSendRequestHook(id self, SEL _cmd, id path, id query, id eta
         [query isKindOfClass:[NSDictionary class]]) {
         NSString *family = ((NSDictionary *)query)[@"family"];
         if ([family isKindOfClass:[NSString class]] && family.length > 0) {
-            WTCFontsResolveFromGoogle([family copy], objc_retain(completion));
+            // Watusi's completion is a stack block in installFamily's frame.
+            // The stock flow only survives because NSURLSession copies it
+            // synchronously; any asynchronous use must promote it the same
+            // way, so take a heap copy now, while that frame is still alive.
+            WTCFontsResolveFromGoogle([family copy], (id)_Block_copy(completion));
             return;
         }
     }
