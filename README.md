@@ -66,6 +66,8 @@ The pack is hosted in this repository and can be updated without rebuilding the 
 - Pack changes are detected with a canonical SHA-256 comparison. `FRFlagsCloudNamesDidChangeNotification` is posted only when the content actually changes, so Watusi reloads the Flags catalogue only on real updates. Unchanged checks and offline failures do not trigger reloads.
 - `WSFlagInfo -name` remains hooked as a fallback to keep any name Watusi has and otherwise return the identifier for the config code from the embedded pack.
 
+> **Note:** The flags supplied by WatusiCrack may differ from the flags provided by Fouad Raheb's official Watusi pack (for example names, types, defaults, or available entries). These flags are **not fully supported** by WatusiCrack; some may be missing, inaccurate, or behave differently. Use the official Watusi pack if you need fully supported flags.
+
 ## Download
 
 Get prebuilt artifacts from [Releases](https://github.com/devilAPI/WatusiCrack/releases), or download the latest successful GitHub Actions artifact.
