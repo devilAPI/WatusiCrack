@@ -47,6 +47,10 @@ Other combinations may load or partially work through the Objective-C hooks, but
 
 The jailbreak filter plist mirrors the bundle list shipped by Watusi itself: regular and Business WhatsApp (including the numbered clones `net.whatsapp.WhatsApp1`–`5`, `net.whatsapp.WhatsAppSMB1`–`5`, `net.whatsapp1-5.WhatsApp`, `tv.othman.whatsapp-*` and `tech.othman.whatsappb-*`) plus the `com.fouadraheb.watusi` and `com.fouadraheb.watusiSMB` package identifiers.
 
+## Google Fonts downloads
+
+Watusi's font list is public, but the font *files* come from an endpoint that requires a logged-in account token, so installs fail without an account. WatusiCrack intercepts only that request and answers it with Google's own font host: the family's variant list comes from the public catalog, and each variant's TrueType URL from Google's css2 stylesheet. Watusi's own downloader then fetches those URLs and imports the fonts exactly as it would after a server response. The catalog request itself is untouched.
+
 ## Download
 
 Get prebuilt artifacts from [Releases](https://github.com/devilAPI/WatusiCrack/releases), or download the latest successful GitHub Actions artifact.
