@@ -4,7 +4,7 @@
 
 Dylib-only runtime bypass for specific **Watusi 2.0** binary layouts running inside regular WhatsApp (`net.whatsapp.WhatsApp`) or WhatsApp Business (`net.whatsapp.WhatsAppSMB`), including non-jailbroken iOS 26 / LiveContainer setups.
 
-- **Version:** 2.1.0
+- **Version:** 2.1.1
 - **Verified target:** Regular WhatsApp with the official Watusi 2.0 sideload/LiveContainer binary, arm64
 - **Minimum iOS:** 15.5 (build target, not a compatibility guarantee)
 - **Install name:** `@executable_path/WatusiCrack.dylib`
@@ -51,6 +51,10 @@ The jailbreak filter plist mirrors the bundle list shipped by Watusi itself: reg
 
 Watusi's font list is public, but the font *files* come from an endpoint that requires a logged-in account token, so installs fail without an account. WatusiCrack intercepts only that request and answers it with Google's own font host: the family's variant list comes from the public catalog, and each variant's TrueType URL from Google's css2 stylesheet. Watusi's own downloader then fetches those URLs and imports the fonts exactly as it would after a server response. The catalog request itself is untouched.
 
+## Flag names
+
+Watusi's **WhatsApp Flags** screen normally downloads human-readable flag names from its licensed cloud pack; without that pack every entry falls back to `Flag #<code>`. WatusiCrack hooks `WSFlagInfo -name` to keep any name Watusi has and otherwise return WhatsApp's own identifier for the config code from an embedded catalogue (3,353 AB-prop codes from WhatsApp Web's `WAWebABPropsConfigs`). This is an offline fallback and does not replace Watusi's cloud names when they are present.
+
 ## Download
 
 Get prebuilt artifacts from [Releases](https://github.com/devilAPI/WatusiCrack/releases), or download the latest successful GitHub Actions artifact.
@@ -80,7 +84,7 @@ IOS_SDK=/path/to/iPhoneOS.sdk LDID=/path/to/ldid ./build.sh
 Package the `.deb` files:
 
 ```sh
-./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.1.0
+./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.1.1
 ```
 
 ## CI
@@ -124,4 +128,8 @@ The package places `WatusiCrack.dylib` and its filter plist in `Library/MobileSu
 - `Sources/WTCSentinelService.{h,m}` — hardware-breakpoint Mach exception service
 - `Sources/WTCSentinelBypass.h` — generated Sentinel call-site/compare table
 - `Sources/WTCRuntimeHooks.{h,m}` — licence, settings, privacy and UI hooks
+- `Sources/WTCFlagNames.{h,m}` — offline flag-name lookup for `WSFlagInfo -name`
+- `Sources/WTCFlagNamesData.h` — generated embedded AB-prop name table
+- `data/flag-names.json` — source table (code → WhatsApp flag identifier)
+- `scripts/gen_flag_names.py` — regenerates `Sources/WTCFlagNamesData.h`
 - `scripts/package-deb.sh` — rootful/rootless `.deb` packager

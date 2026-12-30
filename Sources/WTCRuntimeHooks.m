@@ -12,9 +12,11 @@
 
 #import "WTCRuntimeHooks.h"
 #import "WTCGoogleFonts.h"
+#import "WTCFlagNames.h"
 
 static IMP WTCOriginalSnapshot = NULL;
 static IMP WTCOriginalLicenceStateChanged = NULL;
+static IMP WTCOriginalFlagName = NULL;
 static IMP WTCOriginalAdManagerSetInitialized = NULL;
 static IMP WTCOriginalAdManagerSetDelegate = NULL;
 static id WTCHiddenJIDsProvider = nil;
@@ -469,6 +471,27 @@ static void WTCLicenceStateChanged(id self, SEL command) {
     }
 }
 
+// WSFlagInfo's cloud name pack cannot be fetched/verified without a licence, so
+// -name is usually nil and -title falls back to "Flag #<code>". Return the
+// original name when Watusi has one, otherwise WhatsApp's own identifier for
+// the flag code from the embedded AB-prop catalogue.
+static id WTCFlagName(id self, SEL command) {
+    id name = nil;
+    if (WTCOriginalFlagName != NULL && WTCOriginalFlagName != (IMP)WTCFlagName) {
+        name = ((id (*)(id, SEL))WTCOriginalFlagName)(self, command);
+    }
+    if ([name isKindOfClass:[NSString class]] && [(NSString *)name length] > 0) {
+        return name;
+    }
+    uint32_t code = 0;
+    SEL codeSelector = sel_registerName("code");
+    if (class_respondsToSelector(object_getClass(self), codeSelector)) {
+        code = ((uint32_t (*)(id, SEL))objc_msgSend)(self, codeSelector);
+    }
+    NSString *fallback = WTCFlagNameForCode(code);
+    return fallback != nil ? (id)fallback : name;
+}
+
 static bool WTCWriteBooleanIvar(id object, Class cls, const char *name, uint8_t value) {
     if (object == nil || cls == Nil || name == NULL) {
         return false;
@@ -543,6 +566,7 @@ static const WTCHookSpec WTCHookSpecs[] = {
     { "WSFlagsStore", "isActive", false, (IMP)WTCReturnYes, NULL },
     { "WSFlagsStore", "isPaused", false, (IMP)WTCReturnNo, NULL },
     { "WSFlagsStore", "needsRelaunch", false, (IMP)WTCReturnNo, NULL },
+    { "WSFlagInfo", "name", false, (IMP)WTCFlagName, &WTCOriginalFlagName },
     { "WSSettingsSaver", "boolForKey:", false, (IMP)WTCBoolForKey, NULL },
     { "WSHiddenChatsPredicates", "hiddenChatJIDs", true, (IMP)WTCHiddenChatJIDs, NULL },
     { "WSHiddenChatsPredicates", "hiddenStatusChatsFilterPredicate", true, (IMP)WTCHiddenStatusChatsFilterPredicate, NULL },
