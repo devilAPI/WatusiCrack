@@ -4,7 +4,7 @@
 
 Dylib-only runtime bypass for specific **Watusi 2.0** binary layouts running inside regular WhatsApp (`net.whatsapp.WhatsApp`) or WhatsApp Business (`net.whatsapp.WhatsAppSMB`), including non-jailbroken iOS 26 / LiveContainer setups.
 
-- **Version:** 2.0.4
+- **Version:** 2.0.5
 - **Verified target:** Regular WhatsApp with the official Watusi 2.0 sideload/LiveContainer binary, arm64
 - **Minimum iOS:** 15.5 (build target, not a compatibility guarantee)
 - **Install name:** `@executable_path/WatusiCrack.dylib`
@@ -80,7 +80,7 @@ IOS_SDK=/path/to/iPhoneOS.sdk LDID=/path/to/ldid ./build.sh
 Package the `.deb` files:
 
 ```sh
-./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.0.4
+./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.0.5
 ```
 
 ## CI
