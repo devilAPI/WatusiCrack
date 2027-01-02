@@ -10,9 +10,26 @@ typedef struct {
 } WTCSentinelBypassEntry;
 
 #define WTC_SENTINEL_HELPER_OFFSET 0x45259cu
+#define WTC_SENTINEL_U32_HELPER_OFFSET 0x44f7a0u
 #define WTC_SENTINEL_VARIANT_OFFSET 0x4525c0u
 #define WTC_SENTINEL_VARIANT_SIDELOAD 0xf942d508u
 #define WTC_SENTINEL_VARIANT_JB 0xf9453908u
+
+typedef struct {
+    uint64_t seed;
+    uint32_t returnValue;
+} WTCSentinelU32BypassEntry;
+
+// The u32 Sentinel helper is called with a seed and returns a 32-bit value.
+// Most callers check the decoded value against a range or compare it to an
+// expected constant; returning the expected value for known guard checks keeps
+// the licensed path (for example WSThemeSnapshot +skewedColor: must see the
+// expected value or it randomly skews theme accent colors).
+static const WTCSentinelU32BypassEntry WTCSentinelU32BypassEntries[] = {
+    { 0xb4707a9d05701c51ull, 0x569979d1u },
+};
+
+static const uint32_t WTCSentinelU32BypassCount = 1u;
 
 static const WTCSentinelBypassEntry WTCSentinelBypassSideloadEntries[] = {
     { 0x005f26acu, { 0x005f29b0u, 0x00000000u, 0x00000000u, 0x00000000u }, 1u },

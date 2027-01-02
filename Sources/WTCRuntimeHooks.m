@@ -133,6 +133,15 @@ static bool WTCForceFlagsStoreState(id store) {
     return true;
 }
 
+static void WTCClearSafeModeState(void) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (defaults == nil) {
+        return;
+    }
+    [defaults removeObjectForKey:@"fr_safemode_active"];
+    [defaults removeObjectForKey:@"fr_safemode_launch_timestamps"];
+}
+
 static void WTCApplyFlagsState(void) {
     if (!WTCHooksInstalled) {
         return;
@@ -607,6 +616,8 @@ static const WTCHookSpec WTCHookSpecs[] = {
     { "VPfTymKxN", "hasTrustedAnchor", false, (IMP)WTCReturnYes, NULL },
     { "VPfTymKxN", "checkLicensedFit", false, (IMP)WTCReturnYes, NULL },
     { "FRContentUI", "isLicensed", true, (IMP)WTCReturnYes, NULL },
+    { "FRSafeMode", "isActive", true, (IMP)WTCReturnNo, NULL },
+    { "FRSafeMode", "onApplicationDidFinishLaunching", true, (IMP)WTCNoOp, NULL },
     { "WSThemesUI", "showLicenseMessage:fromController:", true, (IMP)WTCNoOp, NULL },
     { "WSFontsHost", "fontsPresentLicensePromptForError:fromController:", false, (IMP)WTCNoOp, NULL },
     { "WSFontsHost", "fontsPresentLicensePromptFromController:", false, (IMP)WTCNoOp, NULL },
@@ -721,6 +732,7 @@ static void WTCImageAdded(const struct mach_header *header, intptr_t slide) {
 }
 
 void WTCStartRuntimeHooks(void) {
+    WTCClearSafeModeState();
     WTCTryInstallHooks(0);
     _dyld_register_func_for_add_image(WTCImageAdded);
     WTCFlagPackStart();
@@ -743,6 +755,7 @@ void WTCStartRuntimeHooks(void) {
                     usingBlock:^(NSNotification *note) {
                         (void)note;
                         WTCAppActive = true;
+                        WTCClearSafeModeState();
                         WTCApplyFlagsState();
                         WTCFlagPackCheckForUpdates(NO);
                     }];

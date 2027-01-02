@@ -4,7 +4,7 @@
 
 Dylib-only runtime bypass for specific **Watusi 2.0** binary layouts running inside regular WhatsApp (`net.whatsapp.WhatsApp`) or WhatsApp Business (`net.whatsapp.WhatsAppSMB`), including non-jailbroken iOS 26 / LiveContainer setups.
 
-- **Version:** 2.1.2
+- **Version:** 2.1.3
 - **Verified target:** Regular WhatsApp with the official Watusi 2.0 sideload/LiveContainer binary, arm64
 - **Minimum iOS:** 15.5 (build target, not a compatibility guarantee)
 - **Install name:** `@executable_path/WatusiCrack.dylib`
@@ -16,7 +16,7 @@ WatusiCrack activates Watusi and removes its advertisement banner and licence pr
 
 ### Runtime hooks
 
-A retrying Objective-C hook installer activates Watusi licence/settings state, fixes `WSSettingsSaver boolForKey:`, hidden-chat predicates, receipt/privacy gates, status/online gates, flags-store state, and purchase/licence prompts. Missing classes and selectors are skipped and retried. This can allow partial operation on other builds, but it does not establish compatibility with them.
+A retrying Objective-C hook installer activates Watusi licence/settings state, fixes `WSSettingsSaver boolForKey:`, hidden-chat predicates, receipt/privacy gates, status/online gates, flags-store state, and purchase/licence prompts. It also disables Watusi's Safe Mode popup and its rapid-relaunch launch counter, which could otherwise falsely trigger after several quick restarts. Missing classes and selectors are skipped and retried. This can allow partial operation on other builds, but it does not establish compatibility with them.
 
 ### Sentinel hardware-breakpoint bypass
 
@@ -25,9 +25,9 @@ Watusi 2.0 guards many code paths with an anti-tamper Sentinel helper and compar
 Instead, `WTCSentinelService` uses ARM64 debug registers:
 
 1. A Mach exception handler and watcher thread are started at load.
-2. Hardware breakpoint slot 0 traps every call to the Sentinel helper (`Watusi.dylib + 0x45259c`).
-3. The helper is never executed: the handler skips it and returns `0` (or, for the story-viewer class-name keystream seeds `0x1be4d23f1645d528`–`b`, the known-correct keystream that decrypts `WAStatusViewerViewController` — running the decoyed helper would turn that name into garbage and silently abort the presenter).
-4. At the skip the handler arms hardware breakpoint slots 1–3 on all guard compares for that call site; at each compare trap the CPU flags are forced to pass and execution continues after the compare, so every guarded check takes the licensed path.
+2. Hardware breakpoint slots 0 and 1 trap every call to the Sentinel helpers (`Watusi.dylib + 0x45259c` and `Watusi.dylib + 0x44f7a0`).
+3. The helpers are never executed: the main u64 helper returns `0` (or, for the story-viewer class-name keystream seeds `0x1be4d23f1645d528`–`b`, the known-correct keystream that decrypts `WAStatusViewerViewController` — running the decoyed helper would turn that name into garbage and silently abort the presenter). The secondary u32 helper returns the expected value for the theme color guard and a deterministic `0` for other calls, preventing its random/poisoned output from changing theme accent colors between launches.
+4. At the skip the handler arms hardware breakpoint slots 2–3 on the guard compares for that call site (re-arming subsequent compares as each traps); at each compare trap the CPU flags are forced to pass and execution continues after the compare, so every guarded check takes the licensed path.
 5. No executable page is ever modified.
 
 The bypass table in `Sources/WTCSentinelBypass.h` covers two specific official Watusi 2.0 binary layouts:
@@ -97,7 +97,7 @@ IOS_SDK=/path/to/iPhoneOS.sdk LDID=/path/to/ldid ./build.sh
 Package the `.deb` files:
 
 ```sh
-./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.1.2
+./scripts/package-deb.sh build/WatusiCrack.dylib dist 2.1.3
 ```
 
 ## CI
